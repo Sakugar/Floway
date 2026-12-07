@@ -1,5 +1,6 @@
 import type { ChartProps } from '@fluentui/react-charts';
 
+import type { ClusterRef } from '../../lib/upstream-label';
 import type { ChartBucket, DashboardRange } from '../charts/dashboard-time';
 import type { ChartSectionOther } from '../charts/series-grouping';
 import type { ChartSeries } from '../charts/series-legends';
@@ -40,6 +41,7 @@ export interface UsageUpstream {
   id: string;
   name: string;
   hue: number;
+  cluster?: ClusterRef | null;
 }
 
 export interface SearchUsageRecord {

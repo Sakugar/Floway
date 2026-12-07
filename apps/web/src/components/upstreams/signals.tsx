@@ -268,6 +268,7 @@ const upstreamSignals = (record: UpstreamRecord, t: TFunction, locale: string, n
   case 'custom':
   case 'azure':
   case 'vertex':
+  case 'cluster':
     return [];
   case 'copilot': return copilotSignals(record, t, locale, quotaDisplay);
   case 'chatgpt': return chatgptSignals(record, t, locale, now, quotaDisplay);
@@ -286,6 +287,7 @@ const upstreamPlan = (record: UpstreamRecord): string | null => {
   case 'custom':
   case 'azure':
   case 'vertex':
+  case 'cluster':
     return null;
   case 'copilot': return copilotPlanLabel(record);
   case 'ollama': return ollamaPlanLabel(record);

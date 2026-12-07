@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import type { ComponentProps, ReactNode, Ref, RefObject } from 'react';
 
 import { scopeKind, scopeResourceId, scopeResourceName, type ScopeKind } from './scope';
-import type { ControlPlaneModel, PermissionsGroup, PermissionsUser, UpstreamOption } from '../../api/types';
+import type { ControlPlaneModel, PermissionsGroup, PermissionsUpstream, PermissionsUser } from '../../api/types';
 import { fluentComponents } from '../../fluent';
 import { type TFunction, useTranslation } from '../../i18n/translation';
 import { GroupIdentity } from '../groups/identity';
@@ -34,7 +34,7 @@ const useStyles = makeStyles({
 export interface ScopeExpressionData {
   groups: PermissionsGroup[];
   models: ControlPlaneModel[];
-  upstreams: UpstreamOption[];
+  upstreams: PermissionsUpstream[];
   users: PermissionsUser[];
 }
 
@@ -444,6 +444,10 @@ const optionsFor = (
     }
   } else if (active === 'instance' && kind === 'upstream') {
     for (const upstream of data.upstreams) {
+      // Cluster members inherit access from their cluster; existing rules on
+      // them still resolve via InstancePart, while the picker offers top-level
+      // upstreams only.
+      if (upstream.cluster_id != null) continue;
       add({ key: upstream.id, value: upstream.id, text: upstream.name, content: <UpstreamBadge label={upstream.name} upstream={upstream} /> }, upstream.name.toLowerCase().includes(needle) || upstream.id.toLowerCase().includes(needle));
     }
   } else if (active === 'instance' && kind === 'user') {

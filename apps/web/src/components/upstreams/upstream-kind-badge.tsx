@@ -1,4 +1,4 @@
-import { ServerRegular } from '@fluentui/react-icons';
+import { ServerMultipleRegular, ServerRegular } from '@fluentui/react-icons';
 import type { RefCallback } from 'react';
 import { Link } from 'react-router';
 
@@ -30,6 +30,7 @@ const upstreamKindLabels: Record<UpstreamKind, string> = {
   'claude-code': 'Claude Code',
   'kimi-code': 'Kimi Code',
   ollama: 'Ollama',
+  cluster: 'Load Balance Cluster',
 };
 
 const useStyles = makeStyles({
@@ -113,7 +114,7 @@ export function UpstreamBadge({ label, title, to, upstream }: {
 // unquoted `url(data:image/svg+xml,<svg …>)` is not a valid CSS value — the
 // mask-image declaration is dropped and the mask box paints as a solid block.
 // https://github.com/vitejs/vite/blob/5e7fe129a4dde4f41934083b25e490059985f4e6/docs/guide/assets.md#explicit-inline-handling
-const upstreamKindIconUrls: Record<Exclude<UpstreamKind, 'custom'>, string> = {
+const upstreamKindIconUrls: Record<Exclude<UpstreamKind, 'custom' | 'cluster'>, string> = {
   azure: azureIconUrl,
   vertex: vertexIconUrl,
   copilot: githubCopilotIconUrl,
@@ -125,7 +126,7 @@ const upstreamKindIconUrls: Record<Exclude<UpstreamKind, 'custom'>, string> = {
 
 // Normalize silhouettes with different viewBoxes and optical weights to
 // ServerRegular's 16px height inside a 20px box.
-const upstreamKindIconMaskSizes: Record<Exclude<UpstreamKind, 'custom'>, string> = {
+const upstreamKindIconMaskSizes: Record<Exclude<UpstreamKind, 'custom' | 'cluster'>, string> = {
   azure: '85% 85%',
   vertex: '80% 80%',
   copilot: '100% 100%',
@@ -145,6 +146,7 @@ export function UpstreamKindIcon({
   const styles = useStyles();
   const baseClassName = `block flex-none ${className}`;
   if (kind === 'custom') return <ServerRegular className={baseClassName} />;
+  if (kind === 'cluster') return <ServerMultipleRegular className={baseClassName} />;
   return (
     <MaskedIcon
       className={`${className} ${styles.maskedGlyph}`}

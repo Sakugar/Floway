@@ -5,6 +5,7 @@ import { FormProvider, useForm } from 'react-hook-form';
 import { useBlocker, useNavigate, useSearchParams, type BlockerFunction } from 'react-router';
 import { z } from 'zod';
 
+import { ClusterMembersWorkspace } from './cluster-member-table';
 import { UpstreamConfigSidebar } from './config-sidebar';
 import { refineCustomIngressHeaderRules } from './custom-ingress-header-rules-validation';
 import {
@@ -34,26 +35,41 @@ import { useEntryRewrite } from '../../lib/page-navigation';
 import { useMediaQuery } from '../../lib/use-media-query';
 import { BackNavigationButton } from '../ui/back-navigation-button';
 import { ConfirmDialog } from '../ui/confirm-dialog';
+import { DialogShell } from '../ui/dialog-shell';
+import { Dropdown } from '../ui/fluent-form-controls';
 import { PANE_GAP_CLASS, PINNED_CARD_FILL_CLASS } from '../ui/layout';
 import { OutcomeMessageBar } from '../ui/outcome-message-bar';
 import { useOutcomeToasts } from '../ui/outcome-toast';
 import { Panel } from '../ui/panel';
+import { ResourceListPanel } from '../ui/resource-list';
 import { useDialogInvocation } from '../ui/use-dialog-invocation';
 import { useRefresh } from '../ui/use-refresh';
 
-const { Button, Spinner, Text } = fluentComponents;
+const { Button, DialogActions, DialogTitle, Field, Input, Option, Spinner, Text } = fluentComponents;
 
 // Where the editor's two panes stop sitting side by side, which every
 // max-[1050px] class below restates: UnoCSS reads class names from the source
 // text, so the number cannot be composed into them.
 const SINGLE_COLUMN_QUERY = '(max-width: 1050px)';
 
+// One editor instance edits one record. The edit route reuses its element when
+// only :id changes (a cluster page opening a member, a move-in landing on the
+// cluster), so without this key the form, dialogs and every other piece of
+// state would carry the previous record's values onto the next one.
 export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData }) {
+  return <UpstreamEditor data={data} key={`${data.mode}:${data.record.kind}:${data.record.id}`} />;
+}
+
+function UpstreamEditor({ data }: { data: UpstreamEditorLoaderData }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  // The cluster page opens members with ?from=cluster; any other entry (the
+  // upstream list, a pasted link) returns to the list.
   const [searchParams, setSearchParams] = useSearchParams();
+  const cameFromCluster = searchParams.get('from') === 'cluster';
   // One column has no room to keep the configuration beside the models, so it
-  // becomes a section of the workspace instead of a pane stacked above it.
+  // becomes a section of the workspace instead of a pane stacked above it. A
+  // cluster's members are a table of their own and keep the stacked panes.
   const singleColumn = useMediaQuery(SINGLE_COLUMN_QUERY);
   const rewrite = useEntryRewrite();
   const toasts = useOutcomeToasts();
@@ -84,6 +100,11 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
   // of racing it and having to be excused from the prompt.
   const [createdUpstreamId, setCreatedUpstreamId] = useState<string | null>(null);
   const [initialValues] = useState(() => valuesFromRecord(data.record));
+  const [moveToClusterOpen, setMoveToClusterOpen] = useState(false);
+  const [selectedClusterId, setSelectedClusterId] = useState<string>(data.availableClusters?.[0]?.id ?? '');
+  const [moveToClusterWeight, setMoveToClusterWeight] = useState<number>(100);
+  const [moveToClusterError, setMoveToClusterError] = useState<string | null>(null);
+  const [removeFromClusterOpen, setRemoveFromClusterOpen] = useState(false);
   const schema = useMemo(() => z.object({
     name: z.string().trim().min(1, 'upstreams.editor.validation.name'),
     enabled: z.boolean(),
@@ -226,6 +247,43 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
     });
   };
 
+  const handleMoveToCluster = async () => {
+    if (!selectedClusterId) return;
+    setSaving(true);
+    setMoveToClusterError(null);
+    const result = await callApi(() => api.api.upstreams[':id'].cluster.$post({
+      param: { id: record.id },
+      json: { cluster_id: selectedClusterId, weight: moveToClusterWeight },
+    }));
+    setSaving(false);
+    if (result.error) {
+      setMoveToClusterError(result.error.message);
+      return;
+    }
+    setMoveToClusterOpen(false);
+    toasts.start(t('upstreams.editor.toast.saving', { name: record.name })).succeed(t('upstreams.editor.toast.saved'));
+    void navigate(`/dashboard/providers/upstreams/${encodeURIComponent(selectedClusterId)}`);
+  };
+
+  const handleRemoveFromCluster = async () => {
+    setSaving(true);
+    const parentClusterId = record.cluster_id;
+    const result = await callApi(() => api.api.upstreams[':id'].cluster.$delete({ param: { id: record.id } }));
+    setSaving(false);
+    if (result.error) {
+      setSaveError(result.error.message);
+      return;
+    }
+    setRemoveFromClusterOpen(false);
+    toasts.start(t('upstreams.editor.toast.saving', { name: record.name })).succeed(t('upstreams.editor.toast.saved'));
+    if (parentClusterId) {
+      void navigate(`/dashboard/providers/upstreams/${encodeURIComponent(parentClusterId)}`);
+    } else {
+      void navigate('/dashboard/providers/upstreams');
+    }
+  };
+
+  const sectioned = singleColumn && record.kind !== 'cluster';
   const submitForm = async (options?: { fetchAfterSave?: boolean }): Promise<void> => {
     if (oauth && isPersisted(record) && (formState.dirtyFields.config || formState.dirtyFields.state)) {
       setSaveError(t('upstreams.editor.fetchDirty.unsavedCredential'));
@@ -274,7 +332,7 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
       // page-level bar is only where a server says no.
       setSaveError(null);
       // Sectioned, the control that rejected may be on a section not shown.
-      if (singleColumn && Object.keys(errors).some(isConfigSectionError)) setSearchParams(configSectionSearch(searchParams), rewrite);
+      if (sectioned && Object.keys(errors).some(isConfigSectionError)) setSearchParams(configSectionSearch(searchParams), rewrite);
     })();
   };
 
@@ -282,6 +340,8 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
   const unsavedNote = hasUnsavedChanges && <Text size={200} className="text-fui-fg2">{t('upstreams.editor.unsaved')}</Text>;
   const configSidebar = <UpstreamConfigSidebar
     catalogAvailable={catalogAvailable}
+    clusterMember={record.cluster_id !== null}
+    clusterMembers={data.members}
     discovered={discovered ?? []}
     onPatch={applyUpstreamPatch}
     editLevel={editLevel}
@@ -289,7 +349,7 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
     record={record}
     runtime={data.runtime}
   />;
-  const workspace = <UpstreamWorkspace configPane={singleColumn ? configSidebar : undefined} editLevel={editLevel} record={record} discovered={discovered ?? []} modelsLoading={modelsLoading} modelsError={modelsError} modelsYamlDraft={modelsYamlDraft} onModelsYamlDraftChange={setModelsYamlDraft} onRefreshModels={requestModels} />;
+  const workspace = <UpstreamWorkspace configPane={sectioned ? configSidebar : undefined} editLevel={editLevel} record={record} discovered={discovered ?? []} modelsLoading={modelsLoading} modelsError={modelsError} modelsYamlDraft={modelsYamlDraft} onModelsYamlDraftChange={setModelsYamlDraft} onRefreshModels={requestModels} />;
 
   return <FormProvider {...form}>
     {/* A column rather than a row template: the error bar is only sometimes
@@ -299,7 +359,12 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
         viewport, the panes became two short windows each scrolling alone. */}
     <div className="flex flex-col gap-[14px] h-full min-h-0 max-[1050px]:h-auto">
       <header className="flex flex-wrap items-center gap-3 min-w-0">
-        <BackNavigationButton to="/dashboard/providers/upstreams">{t('upstreams.editor.actions.back')}</BackNavigationButton>
+        {record.cluster_id && cameFromCluster
+          ? <BackNavigationButton to={`/dashboard/providers/upstreams/${encodeURIComponent(record.cluster_id)}`}>{t('upstreams.editor.cluster.backToCluster')}</BackNavigationButton>
+          : <BackNavigationButton to="/dashboard/providers/upstreams">{t('upstreams.editor.actions.back')}</BackNavigationButton>}
+        {record.cluster_id && <Text className="min-w-0" truncate weight="semibold" wrap={false}>
+          {t('upstreams.editor.cluster.memberBreadcrumb', { cluster: data.parentCluster?.name ?? t('upstreams.kinds.cluster.label'), member: record.name || t('upstreams.editor.cluster.newMember') })}
+        </Text>}
         {!singleColumn && unsavedNote}
         {/* Disabled on a clean form only in edit mode: a create form opens on a
             prefilled blueprint and is clean at first render, yet still has
@@ -308,11 +373,30 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
             change, keeping the button live for the press that surfaces the
             field's own error. */}
         <div className="ml-auto flex items-center gap-2">
+          {record.cluster_id && isPersisted(record) && !readOnly && (
+            <Button
+              disabledFocusable={saving}
+              onClick={() => setRemoveFromClusterOpen(true)}
+            >
+              {t('upstreams.editor.cluster.removeFromCluster.button')}
+            </Button>
+          )}
+          {record.kind !== 'cluster' && !record.cluster_id && isPersisted(record) && !readOnly && (
+            <Button
+              disabledFocusable={saving}
+              onClick={() => {
+                setSelectedClusterId(data.availableClusters?.[0]?.id ?? '');
+                setMoveToClusterOpen(true);
+              }}
+            >
+              {t('upstreams.editor.cluster.moveToCluster.button')}
+            </Button>
+          )}
           {!singleColumn && saveButton}
         </div>
       </header>
       {saveError && <OutcomeMessageBar onDismiss={() => setSaveError(null)}>{saveError}</OutcomeMessageBar>}
-      {singleColumn
+      {sectioned
         // Clipped rather than hidden: a hidden overflow makes the panel the
         // scroll container its sticky section bar resolves against, and the
         // page, not the panel, is what scrolls here.
@@ -321,9 +405,15 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
             <Panel className="min-h-0 min-w-0 overflow-hidden" padding="flush">
               {configSidebar}
             </Panel>
-            <Panel className="min-h-0 min-w-0 overflow-hidden" padding="flush">
-              {workspace}
-            </Panel>
+            {record.kind === 'cluster'
+              // The member table reaches the panel edges like the upstream list,
+              // so it takes the list panel's edge inset and row height.
+              ? <ResourceListPanel className="min-h-0" rowHeight="56px">
+                  <ClusterMembersWorkspace availableUpstreams={data.availableUpstreams} memberCooldowns={data.memberCooldowns ?? []} members={data.members} record={record} />
+                </ResourceListPanel>
+              : <Panel className="min-h-0 min-w-0 overflow-hidden" padding="flush">
+                  {workspace}
+                </Panel>}
           </div>}
       {/* The header scrolls away with the page in one column, so Save follows
           the reader down instead, for as long as there is something to save
@@ -362,5 +452,89 @@ export function UpstreamEditorPage({ data }: { data: UpstreamEditorLoaderData })
       open={fetchDialog.isOpen}
       title={t('upstreams.editor.fetchDirty.title')}
     />}
+    {removeFromClusterOpen && (
+      <ConfirmDialog
+        actionLabel={t('upstreams.editor.cluster.removeFromCluster.confirm')}
+        busy={saving}
+        message={t('upstreams.editor.cluster.removeFromCluster.message', {
+          cluster: data.parentCluster?.name ?? record.cluster_id ?? '',
+        })}
+        onConfirm={() => void handleRemoveFromCluster()}
+        onOpenChange={open => {
+          if (!open) setRemoveFromClusterOpen(false);
+        }}
+        open={removeFromClusterOpen}
+        title={t('upstreams.editor.cluster.removeFromCluster.title')}
+      />
+    )}
+    {moveToClusterOpen && (
+      <DialogShell
+        actions={
+          <DialogActions>
+            <Button disabled={saving} onClick={() => setMoveToClusterOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              appearance="primary"
+              disabled={!selectedClusterId || saving}
+              onClick={() => void handleMoveToCluster()}
+            >
+              {t('upstreams.editor.cluster.moveToCluster.confirm')}
+            </Button>
+          </DialogActions>
+        }
+        onOpenChange={(_, dialogData) => {
+          if (!saving) setMoveToClusterOpen(dialogData.open);
+        }}
+        open={moveToClusterOpen}
+        title={<DialogTitle>{t('upstreams.editor.cluster.moveToCluster.title')}</DialogTitle>}
+      >
+        <div className="grid gap-4 py-2">
+          {moveToClusterError && (
+            <Text className="text-[var(--colorStatusDangerForeground1)]" size={200}>
+              {moveToClusterError}
+            </Text>
+          )}
+          {(!data.availableClusters || data.availableClusters.length === 0) ? (
+            <Text className="text-fui-fg2">
+              {t('upstreams.editor.cluster.moveToCluster.noClusters')}
+            </Text>
+          ) : (
+            <>
+              <Field label={t('upstreams.editor.cluster.moveToCluster.selectCluster')}>
+                <Dropdown
+                  placeholder={t('upstreams.editor.cluster.moveToCluster.clusterPlaceholder')}
+                  value={
+                    data.availableClusters.find(c => c.id === selectedClusterId)?.name
+                    ?? selectedClusterId
+                  }
+                  onOptionSelect={(_, dialogData) => {
+                    if (dialogData.optionValue) setSelectedClusterId(dialogData.optionValue);
+                  }}
+                >
+                  {data.availableClusters.map(c => (
+                    <Option key={c.id} value={c.id} text={c.name}>
+                      {c.name}
+                    </Option>
+                  ))}
+                </Dropdown>
+              </Field>
+              <Field label={t('upstreams.editor.cluster.moveToCluster.weight')}>
+                <Input
+                  min={0}
+                  step={1}
+                  type="number"
+                  value={String(moveToClusterWeight)}
+                  onChange={(_, dialogData) => {
+                    const val = Number.parseInt(dialogData.value, 10);
+                    setMoveToClusterWeight(Number.isFinite(val) && val >= 0 ? val : 0);
+                  }}
+                />
+              </Field>
+            </>
+          )}
+        </div>
+      </DialogShell>
+    )}
   </FormProvider>;
 }

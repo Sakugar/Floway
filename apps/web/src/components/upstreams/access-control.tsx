@@ -5,7 +5,6 @@ import { UpstreamBadge } from './upstream-kind-badge';
 import type { ControlPlaneModel, UpstreamOption } from '../../api/types';
 import { fluentComponents } from '../../fluent';
 import { useTranslation } from '../../i18n/translation';
-import { moveItem, ReorderHandle, type ReorderList, useReorderList } from '../ui/reorder-list';
 import { ScrollArea } from '../ui/scroll-area';
 import { SettingsExpander, SettingsSwitch } from '../ui/settings-card';
 import { TableColumns } from '../ui/table-columns';
@@ -62,15 +61,6 @@ export function UpstreamAccessControl({
     onChange({ override: true, ids: nextIds });
   }, [ids, onChange]);
 
-  const moveUpstream = useCallback((from: number, to: number) => {
-    onChange({ override: true, ids: moveItem(ids, from, to) });
-  }, [ids, onChange]);
-
-  // Only the selected rows carry an order, and the table puts them first, so
-  // the orderable list is the head of it. An unselected row has no place in the
-  // cap and answers with the index none of them has.
-  const reorder = useReorderList({ disabled: disabled || !override, length: ids.length, onReorder: moveUpstream });
-
   return <section className="grid gap-3 min-w-0" aria-describedby={emptySelection ? warningId : undefined}>
     <SettingsExpander
       action={<SettingsSwitch
@@ -94,8 +84,8 @@ export function UpstreamAccessControl({
               <TableHeaderCell>{t('apiKeys.upstreamAccess.upstream')}</TableHeaderCell>
               <TableHeaderCell>{t('apiKeys.upstreamAccess.models')}</TableHeaderCell>
             </TableRow></TableHeader>
-            <TableBody {...reorder.listProps()}>
-              {rows.map(row => <AccessRow disabled={disabled || !override} index={ids.indexOf(row.id)} key={row.id} onToggle={toggleUpstream} reorder={reorder} row={row} />)}
+            <TableBody>
+              {rows.map(row => <AccessRow disabled={disabled || !override} key={row.id} onToggle={toggleUpstream} row={row} />)}
             </TableBody>
           </Table>
         </ScrollArea>
@@ -107,26 +97,21 @@ export function UpstreamAccessControl({
   </section>;
 }
 
-// An index outside the cap is a row the cap does not order: it renders the same
-// grip, dead, beside its checkbox so the enabled column keeps one shape.
-function AccessRow({ disabled, index, onToggle, reorder, row }: {
+function AccessRow({ disabled, onToggle, row }: {
   disabled: boolean;
-  index: number;
   onToggle: (id: string, enabled: boolean) => void;
-  reorder: ReorderList;
   row: UpstreamAccessRow;
 }) {
   const { t } = useTranslation();
-  return <TableRow {...(index < 0 ? {} : reorder.itemProps(index))}>
-    <TableCell><div className="inline-flex items-center gap-1">
+  return <TableRow>
+    <TableCell>
       <Checkbox
         aria-label={`${t('apiKeys.upstreamAccess.enabled')}: ${row.name}`}
         checked={row.selected}
         disabled={disabled}
         onChange={(_, data) => onToggle(row.id, !!data.checked)}
       />
-      <ReorderHandle {...reorder.handleProps(index)} label={t('upstreams.actions.reorder', { name: row.name })} />
-    </div></TableCell>
+    </TableCell>
     <TableCell><UpstreamBadge label={row.name} upstream={row.upstream} /></TableCell>
     <TableCell><span className="whitespace-nowrap tabular-nums">
       {row.modelCount === null
@@ -142,7 +127,6 @@ const accessRows = (
   models: ControlPlaneModel[],
 ): UpstreamAccessRow[] => {
   const selected = new Set(ids);
-  const byId = new Map(available.map(upstream => [upstream.id, upstream]));
   const modelCounts = new Map<string, number>();
   for (const model of models) {
     for (const id of new Set(model.upstreams.map(upstream => upstream.id))) {
@@ -159,21 +143,20 @@ const accessRows = (
     unavailable: false,
     upstream: { hue: upstream.hue, kind: upstream.kind },
   });
-  // Selected first, in the order the cap states, then the rest. A saved id
-  // that is no longer in the caller's addressable surface stays visible so the
-  // owner can remove or reorder it instead of silently persisting a hidden cap.
+  // Routing follows the global upstream order, so the rows keep that order and
+  // a selection only ticks its checkbox. A saved id that is no longer in the
+  // caller's addressable surface stays visible after the live rows so the owner
+  // can remove it instead of silently persisting a hidden cap.
+  const availableIds = new Set(available.map(upstream => upstream.id));
   return [
-    ...ids.flatMap((id): UpstreamAccessRow[] => {
-      const upstream = byId.get(id);
-      return upstream ? [rowFor(upstream, true)] : [{
-        id,
-        modelCount: null,
-        name: id,
-        selected: true,
-        unavailable: true,
-        upstream: { hue: 0, kind: 'custom' },
-      }];
-    }),
-    ...available.filter(upstream => !selected.has(upstream.id)).map(upstream => rowFor(upstream, false)),
+    ...available.map(upstream => rowFor(upstream, selected.has(upstream.id))),
+    ...ids.filter(id => !availableIds.has(id)).map((id): UpstreamAccessRow => ({
+      id,
+      modelCount: null,
+      name: id,
+      selected: true,
+      unavailable: true,
+      upstream: { hue: 0, kind: 'custom' },
+    })),
   ];
 };

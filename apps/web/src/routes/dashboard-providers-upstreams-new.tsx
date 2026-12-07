@@ -15,7 +15,7 @@ import { ALL_UPSTREAM_KINDS } from '@floway-dev/upstream/browser';
 
 export const handle = dashboardWorkspaceHandle;
 
-export async function clientLoader({ params }: Route.ClientLoaderArgs) {
+export async function clientLoader({ params, request }: Route.ClientLoaderArgs) {
   await requireDashboardAdmin();
   const kind = ALL_UPSTREAM_KINDS.find(candidate => candidate === params.kind);
   if (!kind) {
@@ -29,16 +29,25 @@ export async function clientLoader({ params }: Route.ClientLoaderArgs) {
   ]);
   if (recordResult.error) throw new Error(recordResult.error.message);
   if (upstreamsResult.error) throw new Error(upstreamsResult.error.message);
+  const url = new URL(request.url);
+  const rawClusterId = kind === 'cluster' ? null : url.searchParams.get('cluster_id');
+  const clusterWeightStr = rawClusterId ? url.searchParams.get('cluster_weight') : null;
+  const parsedWeight = clusterWeightStr ? Number.parseInt(clusterWeightStr, 10) : 100;
+  const clusterWeight = rawClusterId ? (Number.isFinite(parsedWeight) && parsedWeight >= 0 ? parsedWeight : 100) : null;
+  const parentCluster = rawClusterId ? (upstreamsResult.data.find(u => u.id === rawClusterId) ?? null) : null;
+
   const record = {
     ...recordResult.data,
     name: upstreamDefaultName[kind],
     enabled: true,
+    cluster_id: rawClusterId,
+    cluster_weight: clusterWeight,
     // A blueprint carries no hue: the badge only has to be told apart from the
     // ones already on screen, which is a fact the dashboard holds and the
     // server does not.
     hue: pickDistinctHue(upstreamsResult.data.map(upstream => upstream.hue)),
   };
-  return { ...aux, editLevel: 'full' as const, mode: 'create' as const, record, discovered: null };
+  return { ...aux, editLevel: 'full' as const, mode: 'create' as const, record, discovered: null, parentCluster };
 }
 
 export const shouldRevalidate = revalidateOnPathnameChange;

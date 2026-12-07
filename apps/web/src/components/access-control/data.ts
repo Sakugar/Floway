@@ -1,12 +1,12 @@
 import { abortOptions, api, callApi } from '../../api/client';
 import { mapResult, mergeResults } from '../../api/partial-results';
-import type { AccessRecord, ControlPlaneModel, PermissionsDirectory, UpstreamOption } from '../../api/types';
+import type { AccessRecord, ControlPlaneModel, PermissionsDirectory, PermissionsUpstream } from '../../api/types';
 
 export interface PermissionsData {
   records: AccessRecord[] | null;
   directory: PermissionsDirectory | null;
   models: ControlPlaneModel[] | null;
-  upstreams: UpstreamOption[] | null;
+  upstreams: PermissionsUpstream[] | null;
   error: string | null;
 }
 

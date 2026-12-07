@@ -30,6 +30,7 @@ export type ControlPlaneUserDirectory = InferResponseType<(typeof api.api)['user
 // inline and the principals this caller may audit, neither of which the user
 // directory exposes.
 export type PermissionsDirectory = InferResponseType<typeof api.api.permissions.$get, 200>['directory'];
+export type PermissionsUpstream = InferResponseType<typeof api.api.permissions.$get, 200>['upstreams'][number];
 export type PermissionsUser = PermissionsDirectory['users'][number];
 export type PermissionsGroup = PermissionsDirectory['groups'][number];
 export type ControlPlaneUser = ControlPlaneUserDirectory['users'][number];
@@ -38,6 +39,7 @@ export type UpstreamOption = InferResponseType<typeof api.api['upstream-options'
 
 export type ControlPlaneModel = InferResponseType<typeof api.api.models.$get, 200>['data'][number];
 export type ListedUpstreamRecord = InferResponseType<typeof api.api.upstreams.$get, 200>[number];
+export type ClusterMemberCooldown = InferResponseType<typeof api.api.upstreams[':id']['members']['cooldown']['$get'], 200>['members'][number];
 export type SearchConfig = InferResponseType<typeof api.api['search-config']['$get'], 200>;
 export type CopilotQuotaSnapshot = InferResponseType<typeof api.api.upstreams.copilot.quota.$post, 200>;
 export type OllamaUsageRefresh = InferResponseType<typeof api.api.upstreams.ollama.usage.$post, 200>;

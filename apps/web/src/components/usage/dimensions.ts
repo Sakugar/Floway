@@ -1,5 +1,6 @@
 import type { UsageGroupBy, UsageOverviewResponse, UsageUpstream } from './types';
 import type { TFunction } from '../../i18n/translation';
+import { upstreamLabel } from '../../lib/upstream-label';
 import type { TelemetryDimension } from '../telemetry/dimension-controls';
 import { tokenUsageUnattributedUserId, usageUpstreamDimensionValue, usageUpstreamFromDimensionValue } from '@floway-dev/protocols/browser';
 
@@ -15,7 +16,7 @@ export const usageDimensions = ({ usage, upstreams, currentUserId, t }: {
   currentUserId: string;
   t: TFunction;
 }): Array<TelemetryDimension<UsageGroupBy>> => {
-  const upstreamNames = new Map(upstreams.map(upstream => [usageUpstreamDimensionValue(upstream.id), upstream.name]));
+  const upstreamNames = new Map(upstreams.map(upstream => [usageUpstreamDimensionValue(upstream.id), upstreamLabel(upstream)]));
   const unknownUpstreamLabel = t('monitoring.usage.filters.unknownUpstream');
   for (const value of usage.dimensionValues.upstreams) {
     if (!upstreamNames.has(value)) upstreamNames.set(value, usageUpstreamFromDimensionValue(value) ?? unknownUpstreamLabel);

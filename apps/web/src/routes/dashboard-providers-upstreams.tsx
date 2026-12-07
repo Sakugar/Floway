@@ -1,6 +1,7 @@
 import {
   CheckmarkCircleRegular,
   ChevronDownRegular,
+  ChevronUpRegular,
   CopyRegular,
   DeleteRegular,
   DataTrendingRegular,
@@ -8,7 +9,7 @@ import {
   ProhibitedRegular,
   WarningRegular,
 } from '@fluentui/react-icons';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router';
 
@@ -21,6 +22,7 @@ import { abortOptions, api, callApi } from '../api/client';
 import type { ControlPlaneModel, ListedUpstreamRecord } from '../api/types';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { DashboardPageHeader } from '../components/ui/dashboard-page-header';
+import { DialogShell } from '../components/ui/dialog-shell';
 import { OutcomeMessageBar } from '../components/ui/outcome-message-bar';
 import { useOutcomeToasts } from '../components/ui/outcome-toast';
 import { moveItem, ReorderHandle, useReorderList } from '../components/ui/reorder-list';
@@ -50,6 +52,9 @@ import { usageUpstreamDimensionValue } from '@floway-dev/protocols/browser';
 import { ALL_UPSTREAM_KINDS, type UpstreamKind } from '@floway-dev/upstream/browser';
 
 const {
+  Button,
+  DialogActions,
+  DialogTitle,
   Menu,
   MenuList,
   MenuPopover,
@@ -71,6 +76,20 @@ const {
 } = fluentComponents;
 
 const useStyles = makeStyles({
+  danger: {
+    '@media not (forced-colors: active)': {
+      '&:not(:disabled):not([aria-disabled="true"])': {
+        backgroundColor: 'var(--colorStatusDangerBackground3) !important',
+        color: 'var(--colorNeutralForegroundStaticInverted) !important',
+      },
+      '&:not(:disabled):not([aria-disabled="true"]):hover': {
+        backgroundColor: 'var(--colorStatusDangerBackground3Hover) !important',
+      },
+      '&:not(:disabled):not([aria-disabled="true"]):active': {
+        backgroundColor: 'var(--colorStatusDangerBackground3Pressed) !important',
+      },
+    },
+  },
   // At a phone's width each row is restacked in place rather than replaced by
   // a list: the rows carry the priority drag and the telemetry disclosure, and
   // all of that keeps working on the same markup. The selectors double the row
@@ -158,6 +177,7 @@ const PROVIDER_MENU_ORDER: readonly UpstreamKind[] = [
   'claude-code',
   'kimi-code',
   'ollama',
+  'cluster',
 ];
 
 const menuRank = (kind: UpstreamKind) => {
@@ -199,6 +219,7 @@ export const shouldRevalidate = revalidateOnPathnameChange;
 
 export default function DashboardProvidersUpstreams({ loaderData }: Route.ComponentProps) {
   const { t } = useTranslation();
+  const styles = useStyles();
   const { user } = useDashboardOutletContext();
   const [initialQuery] = useState<UpstreamTelemetryQuery>({ upstreamId: null, range: 'today', groupBy: 'model', filters: { model: [], upstream: [], userId: [], keyId: [] } });
   const queryRef = useRef(initialQuery);
@@ -226,6 +247,7 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
   // about yet -- a warning beside a zero, for as long as the round trip takes.
   const [pendingEnabled, setPendingEnabled] = useState<{ id: string; enabled: boolean } | null>(null);
   const deleteDialog = useDialogInvocation<ListedUpstreamRecord>();
+  const deleteClusterDialog = useDialogInvocation<ListedUpstreamRecord>();
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // `move` words its own failure differently when the resync behind it also
   // failed, and it has to read that outcome after awaiting rather than out of a
@@ -236,8 +258,32 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
   // accepted, then commit `next` in the same render that removes the preview.
   const pendingReorder = useRef<ReorderPlan | null>(null);
 
+  const topLevelUpstreams = useMemo(
+    () => (data.upstreams ?? []).filter(u => u.cluster_id === null),
+    [data.upstreams],
+  );
+
+  const membersByCluster = useMemo(() => {
+    const map = new Map<string, ListedUpstreamRecord[]>();
+    for (const u of data.upstreams ?? []) {
+      if (u.cluster_id !== null) {
+        const list = map.get(u.cluster_id) ?? [];
+        list.push(u);
+        map.set(u.cluster_id, list);
+      }
+    }
+    return map;
+  }, [data.upstreams]);
+
   const openDeleteDialog = (record: ListedUpstreamRecord) => {
     setDeleteError(null);
+    if (record.kind === 'cluster') {
+      const members = membersByCluster.get(record.id) ?? [];
+      if (members.length > 0 || record.member_ids.length > 0) {
+        deleteClusterDialog.open(record);
+        return;
+      }
+    }
     deleteDialog.open(record);
   };
 
@@ -304,9 +350,16 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
     setPageError(null);
     if (telemetry?.query.upstreamId === record.id) { closeTelemetry(false); return; }
     setImmediateCollapse(false);
+    // Usage is recorded against the member that served the request, never the
+    // cluster, so a cluster's usage is its members' usage. The cluster's own id
+    // stays in the scope so a memberless cluster still filters to nothing: an
+    // empty upstream filter means every upstream.
+    const scope = record.kind === 'cluster'
+      ? [record.id, ...(membersByCluster.get(record.id) ?? []).map(member => member.id)]
+      : [record.id];
     queryRef.current = {
       ...loadedQueryRef.current, upstreamId: record.id,
-      groupBy: 'model', filters: { model: [], upstream: [usageUpstreamDimensionValue(record.id)], userId: [], keyId: [] },
+      groupBy: 'model', filters: { model: [], upstream: scope.map(usageUpstreamDimensionValue), userId: [], keyId: [] },
     };
     void reload();
   };
@@ -345,18 +398,21 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
   // The server validates the complete Full-access segment and atomically maps
   // its reordered IDs back onto the segment's existing sort-order slots.
   const move = async (from: number, to: number) => {
-    const snapshot = data.upstreams;
-    const plan = snapshot === null ? null : planReorder(snapshot, from, to);
+    const snapshot = topLevelUpstreams;
+    const plan = snapshot.length === 0 ? null : planReorder(snapshot, from, to);
     if (plan === null) return;
 
     closeTelemetry(true);
     setMutation({ kind: 'reorder', id: plan.movedId });
     setPageError(null);
-    setData(current => ({ ...current, upstreams: plan.next }));
+    const nextUpstreams = (data.upstreams ?? []).map(u => {
+      if (u.cluster_id !== null) return u;
+      return plan.next.find(p => p.id === u.id) ?? u;
+    }).sort(compareUpstreams);
+    setData(current => ({ ...current, upstreams: nextUpstreams }));
 
     const result = await reorderUpstreams(plan);
     if (result.error) {
-      setData(current => ({ ...current, upstreams: snapshot }));
       await reload();
       setPageError(t('upstreams.errors.reorder', {
         message: result.error.message,
@@ -371,8 +427,8 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
   };
 
   const persistDroppedMove = async (from: number, to: number) => {
-    const snapshot = data.upstreams;
-    const plan = snapshot === null ? null : planReorder(snapshot, from, to);
+    const snapshot = topLevelUpstreams;
+    const plan = snapshot.length === 0 ? null : planReorder(snapshot, from, to);
     if (plan === null) return;
     if (pendingReorder.current !== null) throw new Error('An upstream reorder is already in flight.');
 
@@ -394,7 +450,11 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
     if (plan.from !== from || plan.to !== to) {
       throw new Error(`The settled upstream reorder ${from}->${to} does not match its pending plan ${plan.from}->${plan.to}.`);
     }
-    setData(current => ({ ...current, upstreams: plan.next }));
+    const nextUpstreams = (data.upstreams ?? []).map(u => {
+      if (u.cluster_id !== null) return u;
+      return plan.next.find(p => p.id === u.id) ?? u;
+    }).sort(compareUpstreams);
+    setData(current => ({ ...current, upstreams: nextUpstreams }));
     pendingReorder.current = null;
     setMutation(null);
   };
@@ -410,19 +470,29 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
     setMutation(null);
   };
 
-  const deleteUpstream = async (record: ListedUpstreamRecord) => {
+  const deleteUpstream = async (record: ListedUpstreamRecord, mode?: 'release' | 'delete') => {
     setMutation({ kind: 'delete', id: record.id });
     setDeleteError(null);
     const handle = toasts.start(t('upstreams.toast.delete.pending', { name: record.name }));
     const result = await callApi(() =>
-      api.api.upstreams[':id'].$delete({ param: { id: record.id } }));
+      api.api.upstreams[':id'].$delete({
+        param: { id: record.id },
+        ...(mode ? { query: { members: mode } } : {}),
+      }));
     if (result.error) {
       handle.settle();
+      if (result.error.status === 409 && record.kind === 'cluster') {
+        deleteDialog.close();
+        deleteClusterDialog.open(record);
+        setMutation(null);
+        return;
+      }
       setDeleteError(t('upstreams.errors.delete', { message: result.error.message }));
       setMutation(null);
       return;
     }
     deleteDialog.close();
+    deleteClusterDialog.close();
     await reload();
     setMutation(null);
     handle.succeed(t('upstreams.toast.delete.success', { name: record.name }));
@@ -507,6 +577,8 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
           reorderBusy={reorderBusy}
           onToggle={(record, enabled) => void setEnabled(record, enabled)}
           pendingEnabled={pendingEnabled}
+          topLevelUpstreams={topLevelUpstreams}
+          membersByCluster={membersByCluster}
         />
       </ResourceListPanel>
 
@@ -522,6 +594,49 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
         onOpenChange={open => { if (!open) deleteDialog.close(); }}
         title={t('upstreams.delete.title')}
       />}
+
+      {deleteClusterDialog.invocation && (
+        <DialogShell
+          key={deleteClusterDialog.invocation.key}
+          open={deleteClusterDialog.isOpen}
+          onOpenChange={(_, dialogData) => { if (!dialogData.open) deleteClusterDialog.close(); }}
+          title={<DialogTitle>{t('upstreams.deleteCluster.title')}</DialogTitle>}
+          actions={
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                disabled={mutation?.kind === 'delete'}
+                onClick={() => deleteClusterDialog.close()}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={mutation?.kind === 'delete'}
+                onClick={() => void deleteUpstream(deleteClusterDialog.invocation!.value, 'release')}
+              >
+                {t('upstreams.deleteCluster.release')}
+              </Button>
+              <Button
+                className={styles.danger}
+                disabled={mutation?.kind === 'delete'}
+                onClick={() => void deleteUpstream(deleteClusterDialog.invocation!.value, 'delete')}
+              >
+                {t('upstreams.deleteCluster.delete')}
+              </Button>
+            </DialogActions>
+          }
+        >
+          <div className="py-3 flex flex-col gap-2">
+            <Text>{t('upstreams.deleteCluster.message', { name: deleteClusterDialog.invocation.value.name })}</Text>
+            {deleteError && (
+              <OutcomeMessageBar intent="error" onDismiss={() => setDeleteError(null)}>
+                {deleteError}
+              </OutcomeMessageBar>
+            )}
+          </div>
+        </DialogShell>
+      )}
     </section>
   );
 }
@@ -529,9 +644,15 @@ export default function DashboardProvidersUpstreams({ loaderData }: Route.Compon
 // The row's two lines are what the upstream says about itself: who it connects
 // as, and whatever live readings its provider publishes. The name is not among
 // them -- it names the badge, which is also what opens the record.
-function UpstreamDetailsCell({ record }: { record: ListedUpstreamRecord }) {
+function UpstreamDetailsCell({
+  record,
+  members,
+}: {
+  record: ListedUpstreamRecord;
+  members?: readonly ListedUpstreamRecord[] | undefined;
+}) {
   const { t } = useTranslation();
-  const summary = upstreamSummary(record, t);
+  const summary = upstreamSummary(record, t, members);
 
   // No width of its own: the column is what states it, and a cap here would
   // ellipsise a line the column had room for.
@@ -566,6 +687,8 @@ function UpstreamsTable({
   pendingEnabled,
   reorderBusy,
   currentUserId, telemetry, expandedId, immediateCollapse, onDragStart, onTelemetry, onTelemetryQueryChange, onRangeEditingChange,
+  topLevelUpstreams,
+  membersByCluster,
 }: {
   administrator: boolean;
   busy: boolean;
@@ -586,6 +709,8 @@ function UpstreamsTable({
   onTelemetry: (record: ListedUpstreamRecord) => void;
   onTelemetryQueryChange: (query: UpstreamTelemetryQuery) => void;
   onRangeEditingChange: (editing: boolean) => void;
+  topLevelUpstreams: ListedUpstreamRecord[];
+  membersByCluster: Map<string, ListedUpstreamRecord[]>;
 }) {
   const { t } = useTranslation();
   const styles = useStyles();
@@ -594,7 +719,7 @@ function UpstreamsTable({
 
   // A failed fetch is not an empty list: the message bar carries the reason.
   if (upstreams === null) return null;
-  if (upstreams.length === 0) {
+  if (topLevelUpstreams.length === 0) {
     return <ResourceListEmptyState>{t('upstreams.empty')}</ResourceListEmptyState>;
   }
 
@@ -612,13 +737,14 @@ function UpstreamsTable({
             <TableActionsHeader />
           </TableRow>
         </TableHeader>
-        {upstreamSegments(upstreams).map(segment => <UpstreamSegment
+        {upstreamSegments(topLevelUpstreams).map(segment => <UpstreamSegment
           administrator={administrator}
           busy={busy}
           currentUserId={currentUserId}
           expandedId={expandedId}
           immediateCollapse={immediateCollapse}
           key={segment.key}
+          membersByCluster={membersByCluster}
           modelCounts={modelCounts}
           mutation={mutation}
           onDelete={onDelete}
@@ -657,7 +783,7 @@ const upstreamSegments = (upstreams: readonly ListedUpstreamRecord[]): UpstreamS
 };
 
 function UpstreamSegment({
-  administrator, busy, currentUserId, expandedId, immediateCollapse, modelCounts, mutation, onDelete, onDragStart, onDrop, onDropError, onMove,
+  administrator, busy, currentUserId, expandedId, immediateCollapse, membersByCluster, modelCounts, mutation, onDelete, onDragStart, onDrop, onDropError, onMove,
   onRangeEditingChange, onTelemetry, onTelemetryQueryChange, onToggle, pendingEnabled, reorderBusy, segment, telemetry,
 }: {
   administrator: boolean;
@@ -665,6 +791,7 @@ function UpstreamSegment({
   currentUserId: string;
   expandedId: string | null;
   immediateCollapse: boolean;
+  membersByCluster: Map<string, ListedUpstreamRecord[]>;
   modelCounts: ReadonlyMap<string, number | null>;
   mutation: Mutation | null;
   onDelete: (record: ListedUpstreamRecord) => void;
@@ -682,6 +809,7 @@ function UpstreamSegment({
   telemetry: UpstreamTelemetryData | null;
 }) {
   const { t } = useTranslation();
+  const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const reorder = useReorderList({
     busy: reorderBusy, disabled: !segment.movable, grabOnly: segment.records.length === 1, length: segment.records.length,
     onDragStart,
@@ -697,51 +825,111 @@ function UpstreamSegment({
   });
   return <TableBody {...reorder.listProps()} data-upstream-segment={segment.key}>
     {segment.records.map((record, index) => {
-      const deleting = mutation?.kind === 'delete' && mutation.id === record.id;
-      const canAudit = administrator || record.audit;
-      const canEdit = administrator || record.editLevel !== 'off';
-      const canFullEdit = administrator || record.editLevel === 'full';
-      return <Fragment key={record.id}><TableRow {...reorder.itemProps(index)}
-        aria-controls={canAudit ? `upstream-telemetry-${encodeURIComponent(record.id)}` : undefined} aria-expanded={canAudit ? expandedId === record.id : undefined}
-        aria-label={canAudit ? t('upstreams.actions.metricsNamed', { name: record.name }) : undefined} tabIndex={canAudit && !busy ? 0 : undefined}
-        onClickCapture={event => {
-          const target = event.target as Element;
-          if (!canAudit || busy || !event.currentTarget.contains(target) || target.closest(`a, button, .${switchClassNames.root}`) || !window.getSelection()!.isCollapsed) return;
-          onTelemetry(record);
-        }} onKeyDown={event => {
-          if (!canAudit || busy || event.target !== event.currentTarget) return;
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onTelemetry(record); }
-        }}>
-        <TableCell>
-          <div className="inline-flex items-center gap-1">
+      const expanded = Boolean(expandedClusters[record.id]);
+      const rowProps = {
+        administrator, busy, currentUserId, expandedId, immediateCollapse, modelCounts, mutation, onDelete, onRangeEditingChange,
+        onTelemetry, onTelemetryQueryChange, onToggle, pendingEnabled, reorderBusy, telemetry,
+      };
+      return <Fragment key={record.id}>
+        <UpstreamRow
+          {...rowProps}
+          expander={record.kind === 'cluster' ? <TooltipIconButton
+            aria-expanded={expanded}
+            icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
+            label={t(expanded ? 'upstreams.actions.collapseCluster' : 'upstreams.actions.expandCluster', { name: record.name })}
+            onClick={() => setExpandedClusters(prev => ({ ...prev, [record.id]: !expanded }))}
+          /> : undefined}
+          lead={<div className="inline-flex items-center gap-1">
             <Text className="text-fui-fg3 min-w-[22px] text-center">{segment.rankBase + reorder.position(index) + 1}</Text>
             <ReorderHandle {...reorder.handleProps(segment.movable ? index : -1)} label={t('upstreams.actions.reorder', { name: record.name })} />
-          </div>
-        </TableCell>
-        <TableCell className="overflow-hidden">
-          <UpstreamBadge label={record.name} to={canAudit || canEdit ? upstreamEditorPath(record) : undefined} upstream={record} />
-        </TableCell>
-        <TableCell className="overflow-hidden"><UpstreamDetailsCell record={record} /></TableCell>
-        <TableCell><ModelStatus count={modelCounts.get(record.id)!} record={record} /></TableCell>
-        <TableCentredCell>
-          <Switch aria-label={t('upstreams.actions.toggle', { name: record.name })} checked={pendingEnabled?.id === record.id ? pendingEnabled.enabled : record.enabled}
-            disabled={busy || !canFullEdit} onChange={(_, detail) => onToggle(record, detail.checked)} />
-        </TableCentredCell>
-        <TableCell>
-          <TableActions leading={<TooltipIconButton aria-controls={canAudit ? `upstream-telemetry-${encodeURIComponent(record.id)}` : undefined} aria-expanded={canAudit ? expandedId === record.id : undefined}
-            disabled={reorderBusy || !canAudit} icon={<DataTrendingRegular />} label={t('upstreams.actions.metricsNamed', { name: record.name })} onClick={() => onTelemetry(record)} />}>
-            <TooltipIconButton disabled={busy} icon={<EditRegular />} label={t('upstreams.actions.editNamed', { name: record.name })} to={upstreamEditorPath(record)} />
-            {administrator && <TooltipIconButton disabled={busy} icon={<CopyRegular />} label={t('upstreams.actions.copyNamed', { name: record.name })} to={upstreamCopyPath(record)} />}
-            {administrator && <TooltipIconButton danger disabled={busy && !deleting} disabledFocusable={deleting} icon={deleting ? <Spinner size="tiny" /> : <DeleteRegular />}
-              label={t('upstreams.actions.deleteNamed', { name: record.name })} onClick={() => onDelete(record)} />}
-          </TableActions>
-        </TableCell>
-      </TableRow>
-      {canAudit && <UpstreamTelemetryRow immediateCollapse={immediateCollapse} busy={busy} currentUserId={currentUserId} data={expandedId === record.id ? telemetry : null} record={record}
-        onQueryChange={onTelemetryQueryChange} onRangeEditingChange={onRangeEditingChange} />}
+          </div>}
+          members={membersByCluster.get(record.id)}
+          record={record}
+          rowAttributes={reorder.itemProps(index)}
+        />
+        {/* An expanded cluster lists its members as rows of this same table, so
+            a member reads like a top-level upstream. A member has no global
+            priority and is ordered on its cluster's page, so its lead cell
+            stays empty and carries no reorder handle. */}
+        {expanded && (membersByCluster.get(record.id) ?? []).map(member => <UpstreamRow
+          {...rowProps}
+          key={member.id}
+          lead={null}
+          record={member}
+          rowAttributes={{ 'data-cluster-member': record.id }}
+        />)}
       </Fragment>;
     })}
   </TableBody>;
+}
+
+function UpstreamRow({
+  administrator, busy, currentUserId, expandedId, expander, immediateCollapse, lead, members, modelCounts, mutation, onDelete, onRangeEditingChange,
+  onTelemetry, onTelemetryQueryChange, onToggle, pendingEnabled, record, reorderBusy, rowAttributes, telemetry,
+}: {
+  administrator: boolean;
+  busy: boolean;
+  currentUserId: string;
+  expandedId: string | null;
+  // A cluster's member disclosure, in the action slot copy would take: a
+  // cluster cannot be copied, so every row keeps its delete in one column.
+  expander?: ReactNode;
+  immediateCollapse: boolean;
+  lead: ReactNode;
+  members?: readonly ListedUpstreamRecord[] | undefined;
+  modelCounts: ReadonlyMap<string, number | null>;
+  mutation: Mutation | null;
+  onDelete: (record: ListedUpstreamRecord) => void;
+  onRangeEditingChange: (editing: boolean) => void;
+  onTelemetry: (record: ListedUpstreamRecord) => void;
+  onTelemetryQueryChange: (query: UpstreamTelemetryQuery) => void;
+  onToggle: (record: ListedUpstreamRecord, enabled: boolean) => void;
+  pendingEnabled: { id: string; enabled: boolean } | null;
+  record: ListedUpstreamRecord;
+  reorderBusy: boolean;
+  rowAttributes: object;
+  telemetry: UpstreamTelemetryData | null;
+}) {
+  const { t } = useTranslation();
+  const deleting = mutation?.kind === 'delete' && mutation.id === record.id;
+  const canAudit = administrator || record.audit;
+  const canEdit = administrator || record.editLevel !== 'off';
+  const canFullEdit = administrator || record.editLevel === 'full';
+  return <>
+    <TableRow {...rowAttributes}
+      aria-controls={canAudit ? `upstream-telemetry-${encodeURIComponent(record.id)}` : undefined} aria-expanded={canAudit ? expandedId === record.id : undefined}
+      aria-label={canAudit ? t('upstreams.actions.metricsNamed', { name: record.name }) : undefined} tabIndex={canAudit && !busy ? 0 : undefined}
+      onClickCapture={event => {
+        const target = event.target as Element;
+        if (!canAudit || busy || !event.currentTarget.contains(target) || target.closest(`a, button, .${switchClassNames.root}`) || !window.getSelection()!.isCollapsed) return;
+        onTelemetry(record);
+      }} onKeyDown={event => {
+        if (!canAudit || busy || event.target !== event.currentTarget) return;
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onTelemetry(record); }
+      }}>
+      <TableCell>{lead}</TableCell>
+      <TableCell className="overflow-hidden">
+        <UpstreamBadge label={record.name} to={canAudit || canEdit ? upstreamEditorPath(record) : undefined} upstream={record} />
+      </TableCell>
+      <TableCell className="overflow-hidden"><UpstreamDetailsCell record={record} members={members} /></TableCell>
+      <TableCell><ModelStatus count={modelCounts.get(record.id)!} record={record} /></TableCell>
+      <TableCentredCell>
+        <Switch aria-label={t('upstreams.actions.toggle', { name: record.name })} checked={pendingEnabled?.id === record.id ? pendingEnabled.enabled : record.enabled}
+          disabled={busy || !canFullEdit} onChange={(_, detail) => onToggle(record, detail.checked)} />
+      </TableCentredCell>
+      <TableCell>
+        <TableActions leading={<TooltipIconButton aria-controls={canAudit ? `upstream-telemetry-${encodeURIComponent(record.id)}` : undefined} aria-expanded={canAudit ? expandedId === record.id : undefined}
+          disabled={reorderBusy || !canAudit} icon={<DataTrendingRegular />} label={t('upstreams.actions.metricsNamed', { name: record.name })} onClick={() => onTelemetry(record)} />}>
+          <TooltipIconButton disabled={busy} icon={<EditRegular />} label={t('upstreams.actions.editNamed', { name: record.name })} to={upstreamEditorPath(record)} />
+          {expander ?? (administrator && <TooltipIconButton disabled={busy} icon={<CopyRegular />} label={t('upstreams.actions.copyNamed', { name: record.name })} to={upstreamCopyPath(record)} />)}
+          {administrator && <TooltipIconButton danger disabled={busy && !deleting} disabledFocusable={deleting} icon={deleting ? <Spinner size="tiny" /> : <DeleteRegular />}
+            label={t('upstreams.actions.deleteNamed', { name: record.name })} onClick={() => onDelete(record)} />}
+        </TableActions>
+      </TableCell>
+    </TableRow>
+    {canAudit && <UpstreamTelemetryRow immediateCollapse={immediateCollapse} busy={busy} currentUserId={currentUserId} data={expandedId === record.id ? telemetry : null} record={record}
+      onQueryChange={onTelemetryQueryChange} onRangeEditingChange={onRangeEditingChange} />}
+  </>;
 }
 
 function ModelStatus({
@@ -845,6 +1033,9 @@ const buildModelCounts = (
     // catalog it stored while it was on is the count instead, and null when it
     // never cached one.
     if (!record.enabled) return record.modelsCache.modelCount;
+    // The live listing attributes a member's models to its cluster, so a
+    // member's own count is the catalog it stored.
+    if (record.cluster_id !== null) return record.modelsCache.modelCount;
     // Null is a count nobody knows — here, because the listing failed.
     return models === null ? null : listed.get(record.id)!;
   };
@@ -853,11 +1044,21 @@ const buildModelCounts = (
 
 // Who the upstream connects as. A subscription names an account; an endpoint
 // the operator configured names itself.
-const upstreamSummary = (record: ListedUpstreamRecord, t: TFunction): string => {
+const upstreamSummary = (
+  record: ListedUpstreamRecord,
+  t: TFunction,
+  members?: readonly ListedUpstreamRecord[],
+): string => {
   switch (record.kind) {
   case 'custom': return record.config.baseUrl;
   case 'azure': return record.config.endpoint;
   case 'vertex': return `${record.config.projectId}/${record.config.location}`;
+  case 'cluster': {
+    const list = members ?? [];
+    const count = list.length;
+    const enabled = list.filter(m => m.enabled).length;
+    return t('upstreams.summary.cluster', { count, enabled });
+  }
   // A cloud key belongs to an account, and that account says more than the one
   // endpoint every cloud upstream shares. A self-hosted daemon has no account,
   // so its address is the whole identity.

@@ -5,10 +5,10 @@ import type { api } from '../../api/client';
 
 // Annotated with the gateway's own literal so a bump there fails this
 // assignment instead of silently rejecting every backup the deployment writes.
-export const BACKUP_FILE_VERSION: InferResponseType<typeof api.api.export.$get, 200>['version'] = 27;
+export const BACKUP_FILE_VERSION: InferResponseType<typeof api.api.export.$get, 200>['version'] = 28;
 
 const backupFileSchema = z.object({
-  version: z.literal(BACKUP_FILE_VERSION),
+  version: z.union([z.literal(27), z.literal(BACKUP_FILE_VERSION)]),
   exportedAt: z.string(),
   data: z.object({
     users: z.array(z.unknown()),
@@ -65,7 +65,7 @@ export const parseBackupFile = (raw: string): ParsedBackupFile => {
   }
   if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
     const version = (parsed as Record<string, unknown>).version;
-    if (typeof version === 'number' && Number.isFinite(version) && version !== BACKUP_FILE_VERSION) {
+    if (typeof version === 'number' && Number.isFinite(version) && version !== 27 && version !== BACKUP_FILE_VERSION) {
       return { ok: false, kind: 'unsupportedVersion', found: version, expected: BACKUP_FILE_VERSION };
     }
   }

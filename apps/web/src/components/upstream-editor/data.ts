@@ -3,6 +3,8 @@ import type { InferRequestType } from 'hono/client';
 import { PATH_OVERRIDE_OPTIONS } from './endpoints';
 import { api, callApi } from '../../api/client';
 import type {
+  ClusterMemberCooldown,
+  ListedUpstreamRecord,
   UpstreamModelsFailureResponse,
   UpstreamRecord,
   UpstreamRecordEnvelope,
@@ -34,6 +36,11 @@ interface UpstreamEditorLoaderDataBase extends EditorAuxData {
   editLevel: UpstreamEditLevel;
   record: UpstreamRecord;
   discovered: UpstreamModelConfig[] | null;
+  memberCooldowns?: ClusterMemberCooldown[];
+  members?: ListedUpstreamRecord[];
+  availableUpstreams?: ListedUpstreamRecord[];
+  availableClusters?: ListedUpstreamRecord[];
+  parentCluster?: ListedUpstreamRecord | null;
 }
 
 export type UpstreamEditorLoaderData = UpstreamEditorLoaderDataBase & (
@@ -88,6 +95,7 @@ export const upstreamDefaultName: Record<UpstreamKind, string> = {
   'claude-code': 'Claude Code',
   'kimi-code': 'Kimi Code',
   ollama: 'Ollama',
+  cluster: 'Load Balance Cluster',
 };
 
 // Proxy names are part of an upstream's readable configuration, so every
@@ -124,6 +132,8 @@ export const canFetchModelCatalog = (record: UpstreamRecord, config: UpstreamEdi
   }
   case 'ollama':
     return Boolean((config as Extract<UpstreamRecord, { kind: 'ollama' }>['config']).baseUrl);
+  case 'cluster':
+    return false;
   default:
     return true;
   }
@@ -305,6 +315,8 @@ export const createBody = (record: UpstreamRecord, values: UpstreamEditorValues)
     proxy_fallback_list: values.proxyFallbackList,
     model_prefix: values.modelPrefix,
     config: configFromValues(record, values),
+    ...(record.cluster_id !== null ? { cluster_id: record.cluster_id } : {}),
+    ...(record.cluster_weight !== null ? { cluster_weight: record.cluster_weight } : {}),
     ...(manualModelsSupported(record) ? { manual_models: structuredClone(values.manualModels) } : {}),
     ...(isOAuthUpstream(record)
       ? { state: values.state }

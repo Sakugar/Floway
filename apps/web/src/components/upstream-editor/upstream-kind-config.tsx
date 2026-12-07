@@ -29,7 +29,7 @@ import { fluentComponents } from '../../fluent';
 import { useTranslation } from '../../i18n/translation';
 import { errorMessage } from '../../lib/error-message';
 import { ChoiceGroup } from '../ui/choice-group';
-import { Input, Switch, Textarea } from '../ui/fluent-form-controls';
+import { Dropdown, Input, Switch, Textarea } from '../ui/fluent-form-controls';
 import { infoLabelSlot } from '../ui/info-label';
 import { CHECKBOX_LIST_CLASS, TWO_COLUMN_FORM_CLASS } from '../ui/layout';
 import { InlineMarkdown } from '../ui/markdown';
@@ -51,6 +51,7 @@ const {
   MenuList,
   MenuPopover,
   MenuTrigger,
+  Option,
   Spinner,
   Tab,
   TabList,
@@ -84,6 +85,7 @@ export function UpstreamKindConfigSection({
   if (record.kind === 'vertex') return <VertexConfig key={`${record.id}:${record.updated_at}`} readOnly={readOnly} record={record} />;
   if (record.kind === 'ollama') return <OllamaConfig readOnly={readOnly} record={record} />;
   if (record.kind === 'kimi-code') return <KimiCodeConfig readOnly={readOnly} record={record} />;
+  if (record.kind === 'cluster') return <ClusterConfig readOnly={readOnly} />;
   if (record.kind === 'copilot') return <CopilotConfig onPatch={onPatch} readOnly={readOnly} record={record} />;
   return <OAuthConfig onPatch={onPatch} readOnly={readOnly} record={record} />;
 }
@@ -427,6 +429,40 @@ function EndpointPicker({ readOnly }: { readOnly: boolean }) {
       })}
     </div>
   </EditorSection>;
+}
+
+// The cluster's own settings are session stickiness and optional quota-aware
+// weighting; each member's connection is edited on that member's page.
+function ClusterConfig({ readOnly }: { readOnly: boolean }) {
+  const { t } = useTranslation();
+  const { control } = useFormContext<ValuesForKind<'cluster'>>();
+  const label = (mode: 'session' | 'none') => t(`upstreams.editor.cluster.stickiness.${mode}`);
+  return <div className="grid gap-4">
+    <Controller control={control} name="config.stickiness.mode" render={({ field }) => (
+      <Field hint={t('upstreams.editor.cluster.stickiness.hint')} label={t('upstreams.editor.cluster.stickiness.label')}>
+        <Dropdown
+          onOptionSelect={(_, data) => {
+            if (data.optionValue !== undefined) field.onChange(data.optionValue);
+          }}
+          readOnly={readOnly}
+          selectedOptions={[field.value]}
+          value={label(field.value)}
+        >
+          <Option value="session">{label('session')}</Option>
+          <Option value="none">{label('none')}</Option>
+        </Dropdown>
+      </Field>
+    )} />
+    <Controller control={control} name="config.quotaWeighting" render={({ field }) => (
+      <SwitchSetting
+        checked={field.value === true}
+        description={t('upstreams.editor.cluster.quotaWeighting.hint')}
+        disabled={readOnly}
+        label={t('upstreams.editor.cluster.quotaWeighting.label')}
+        onChange={field.onChange}
+      />
+    )} />
+  </div>;
 }
 
 function ReadyToSaveHint({ kind }: { kind: UpstreamKind }) {

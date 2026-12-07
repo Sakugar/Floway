@@ -6,10 +6,12 @@ import { EventList } from './events';
 import { downloadRecords } from './export';
 import { errorLabel, requestSeverity } from './format';
 import { isSensitiveHeader, REDACTED_HEADER_VALUE, redactHeaderPairs, redactHeaderValue } from './header-redact';
+import { RoutingTrace } from './routing-trace';
 import { collectKindFromTargetApi, detectCollectKind, type CollectedStream } from './stream-render';
 import { fluentComponents } from '../../fluent';
 import { useTranslation } from '../../i18n/translation';
 import { formatDuration } from '../../lib/format-duration';
+import { upstreamLabel } from '../../lib/upstream-label';
 import { useLocale } from '../../lib/use-locale';
 import { DialogShell } from '../ui/dialog-shell';
 import { EmptyStateLine } from '../ui/empty-state';
@@ -20,6 +22,7 @@ import { OutcomeMessageBar } from '../ui/outcome-message-bar';
 import { PANEL_BAND_CLASS } from '../ui/panel';
 import { TooltipIconButton } from '../ui/tooltip-icon-button';
 import { copyOutcomeIcon, useCopyLabel, useCopyToClipboard } from '../ui/use-copy-to-clipboard';
+import { UpstreamBadge } from '../upstreams/upstream-kind-badge';
 import type { DumpRecord, DumpResponseBody } from '@floway-dev/gateway/browser';
 
 const BodyEditor = lazy(() => import('../ui/body-editor'));
@@ -122,8 +125,18 @@ function RecordDetail({ record, collected, upstreamCollected }: { record: DumpRe
   };
   const toolbar = <div className="flex items-center gap-2 min-w-0">
     {upstream && exchanges.length > 1 && <Dropdown size="small" aria-label={t('requests.upstreamCall')} selectedOptions={[String(index)]} value={`${index + 1} / ${exchanges.length}`} onOptionSelect={(_, data) => { setIndex(Number(data.optionValue)); setView('collected'); }}>
-      {exchanges.map((item, i) => <Option key={i} value={String(i)} text={String(i + 1)}>{t('requests.callNumber', { number: String(i + 1), count: String(exchanges.length) })}. {item.request.method} {item.response?.status ?? '—'}</Option>)}
+      {exchanges.map((item, i) => {
+        const memberSuffix = item.cluster
+          ? ` (${upstreamLabel({ name: item.upstreamName ?? item.upstreamId, cluster: item.cluster })})`
+          : '';
+        return <Option key={i} value={String(i)} text={String(i + 1)}>{t('requests.callNumber', { number: String(i + 1), count: String(exchanges.length) })}. {item.request.method} {item.response?.status ?? '—'}{memberSuffix}</Option>;
+      })}
     </Dropdown>}
+    {upstream && exchange?.cluster && (
+      <Text size={200} className="text-fui-fg3 shrink-0 font-medium">
+        {upstreamLabel({ name: exchange.upstreamName ?? exchange.upstreamId, cluster: exchange.cluster })}
+      </Text>
+    )}
     {(body.type === 'stream' || raw) ? <Dropdown size="small" aria-label={t('requests.streamView')} selectedOptions={[view]} value={viewLabels[view]} onOptionSelect={(_, data) => { if (data.optionValue) setView(data.optionValue); }}>
       <Option value="collected">{viewLabels.collected}</Option>
       {body.type === 'stream' && <Option value="events">{viewLabels.events}</Option>}
@@ -138,6 +151,10 @@ function RecordDetail({ record, collected, upstreamCollected }: { record: DumpRe
       <Dropdown size="small" className="grow basis-40" aria-label={t('requests.detailTitle')} selectedOptions={[source]} value={labels[source]} onOptionSelect={(_, data) => chooseSource(data.optionValue)}>
         {Object.entries(labels).map(([value, label]) => <Option key={value} value={value}>{label}</Option>)}
       </Dropdown>
+      {record.meta.upstream && <UpstreamBadge
+        upstream={record.meta.upstream}
+        label={upstreamLabel(record.meta.upstream)}
+      />}
       <HttpStatusBadge severity={requestSeverity(status, record.meta.error)}>{status ?? t('requests.noStatus')}</HttpStatusBadge>
       <Tooltip content={t('requests.duration', { value: formatDuration(record.meta.durationMs, locale) })} relationship="description">
         <span className="inline-flex items-center gap-1 shrink-0 text-fui-fg3">
@@ -186,6 +203,7 @@ function RecordDetail({ record, collected, upstreamCollected }: { record: DumpRe
         </dl>
       )}
       {upstream && !exchange && !legacy && <EmptyStateLine>{t('requests.noUpstreamCapture')}</EmptyStateLine>}
+      <RoutingTrace routing={record.capture?.routing} />
       <div className="flex items-center justify-between gap-2"><Text weight="semibold">{t('requests.headers', { count: String(headers.length) })}</Text><CopyButton text={redactHeaderPairs(headers).map(([name, value]) => `${name}: ${value}`).join('\n')} /></div>
       <HeaderTable key={`${source}-${index}`} headers={headers} revealable={!upstream} />
     </DialogShell>

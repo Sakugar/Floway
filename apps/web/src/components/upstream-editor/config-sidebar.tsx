@@ -2,11 +2,12 @@ import { DeleteRegular } from '@fluentui/react-icons';
 import { useId, useMemo } from 'react';
 import { Controller, useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 
+import { ClusterChatGPTAccounts } from './cluster-chatgpt-accounts';
 import type { EditorAuxData, RuntimeInfo, UpstreamEditLevel, UpstreamEditorValues } from './data';
 import { isOAuthUpstream, modelPrefixIsValid, modelsEditable, publicModelId } from './data';
 import { EditorSection } from './section';
 import { ApiPathsSection, UpstreamKindConfigSection } from './upstream-kind-config';
-import type { UpstreamRecord } from '../../api/types';
+import type { ListedUpstreamRecord, UpstreamRecord } from '../../api/types';
 import { fluentComponents } from '../../fluent';
 import { useTranslation } from '../../i18n/translation';
 import { Dropdown, Input } from '../ui/fluent-form-controls';
@@ -31,6 +32,8 @@ const COMMON_COLO_LOCATIONS = [
 
 export function UpstreamConfigSidebar({
   catalogAvailable,
+  clusterMember = false,
+  clusterMembers = [],
   discovered,
   onPatch,
   editLevel,
@@ -39,6 +42,8 @@ export function UpstreamConfigSidebar({
   runtime,
 }: {
   catalogAvailable: boolean;
+  clusterMember?: boolean;
+  clusterMembers?: readonly ListedUpstreamRecord[] | undefined;
   discovered: UpstreamModelConfig[];
   onPatch: (patch: { config?: unknown; state?: unknown }, persisted?: boolean) => void;
   editLevel: UpstreamEditLevel;
@@ -48,6 +53,7 @@ export function UpstreamConfigSidebar({
 }) {
   const { t } = useTranslation();
   const { control, formState: { errors } } = useFormContext<UpstreamEditorValues>();
+  const cluster = record.kind === 'cluster';
   // Only a Full editor may change connection, metadata, proxies and flags.
   // Models-level and audit-only editors both read them; the difference between
   // the two lives in the model workspace, not in this sidebar.
@@ -85,18 +91,18 @@ export function UpstreamConfigSidebar({
               )}
             />
           </EditorSection>
-          <EditorSection inline title={t('upstreams.editor.sections.hue')}>
+          {!clusterMember && <EditorSection inline title={t('upstreams.editor.sections.hue')}>
             <UpstreamHueEditor kind={record.kind} readOnly={immutable} />
-          </EditorSection>
-          <EditorSection
+          </EditorSection>}
+          {!cluster && <EditorSection
             title={t('upstreams.editor.sections.proxy')}
             description={isOAuthUpstream(record) ? t('upstreams.editor.proxy.description') : undefined}
           >
             <ProxyFallbackEditor proxies={proxies} readOnly={immutable} runtime={runtime} />
-          </EditorSection>
+          </EditorSection>}
           <EditorSection
             error={errors.config?.message ? t(errors.config.message) : undefined}
-            title={t('upstreams.editor.sections.connection')}
+            title={t(cluster ? 'upstreams.editor.sections.routing' : 'upstreams.editor.sections.connection')}
           >
             <UpstreamKindConfigSection
               readOnly={immutable}
@@ -104,6 +110,12 @@ export function UpstreamConfigSidebar({
               onPatch={onPatch}
             />
           </EditorSection>
+          {record.kind === 'cluster' && clusterMembers.length > 0 && clusterMembers.every(member => member.kind === 'chatgpt') && <EditorSection
+            title={t('upstreams.editor.cluster.chatgpt.title')}
+            description={t('upstreams.editor.cluster.chatgpt.description')}
+          >
+            <ClusterChatGPTAccounts cluster={record} members={clusterMembers} readOnly={immutable} />
+          </EditorSection>}
           {(record.kind === 'copilot' || record.kind === 'chatgpt' || record.kind === 'claude-code' || record.kind === 'ollama' || record.kind === 'kimi-code') && <EditorSection
             title={t('upstreams.editor.usageRefresh.title')}
           >
@@ -135,15 +147,15 @@ export function UpstreamConfigSidebar({
             </EditorSection>
           )}
         </div>
-        <EditorSection
+        {!cluster && <EditorSection
           title={t('upstreams.editor.sections.prefix')}
           description={t('upstreams.editor.prefixDescription')}
         >
           <ModelPrefixEditor readOnly={immutable} />
-        </EditorSection>
-        <EditorSection title={t('upstreams.editor.sections.disabledModels')} description={t('upstreams.editor.disabledModelsHint')}>
+        </EditorSection>}
+        {!cluster && <EditorSection title={t('upstreams.editor.sections.disabledModels')} description={t('upstreams.editor.disabledModelsHint')}>
           <DisabledModelsCombobox catalogAvailable={catalogAvailable} discovered={discovered} readOnly={!modelsEditable(editLevel)} />
-        </EditorSection>
+        </EditorSection>}
       </aside>
     </div>
   </ScrollArea>;

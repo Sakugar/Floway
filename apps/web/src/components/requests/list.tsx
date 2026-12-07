@@ -22,6 +22,7 @@ import { formatDuration } from '../../lib/format-duration';
 import { formatBytes, formatCompactCount } from '../../lib/format-number';
 import { dateTime, relativeTime, shortDate } from '../../lib/format-time';
 import { NO_READING } from '../../lib/no-reading';
+import { upstreamLabel } from '../../lib/upstream-label';
 import { useLocale } from '../../lib/use-locale';
 import { useMediaQuery } from '../../lib/use-media-query';
 import { useNow } from '../../lib/use-now';
@@ -272,7 +273,7 @@ function RequestRowContent({ compact, exportable, exportIds, onToggleExport, add
           {/* Compact, the upstream chip gives way to the path rather than overflowing. */}
           {record.upstream && <span className={compact ? 'flex min-w-0 shrink' : 'contents'}><UpstreamBadge
             upstream={record.upstream}
-            label={record.upstream.name}
+            label={upstreamLabel(record.upstream)}
           /></span>}
         </div>
         <div className="flex items-center gap-3 min-w-0 text-fui-fg3">

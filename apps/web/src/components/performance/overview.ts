@@ -1,4 +1,5 @@
 import { oneOf, repeatedValues } from '../../lib/search-params';
+import { upstreamLabel, type ClusterRef } from '../../lib/upstream-label';
 import { parseDashboardRange, serializeDashboardRange, type DashboardRange } from '../charts/dashboard-time';
 import { clearGroupedTelemetryFilters } from '../telemetry/filter-state';
 import { parseHiddenSeries, serializeHiddenSeries } from '../telemetry/hidden-series-url';
@@ -74,7 +75,7 @@ export interface PerformanceOverviewView {
     userIds: number[];
   };
   users: Array<{ id: number; username: string }>;
-  upstreams: Array<{ id: string; name: string; hue: number }>;
+  upstreams: Array<{ id: string; name: string; hue: number; cluster?: ClusterRef | null }>;
   keys: Array<{ id: string; name: string; createdAt: string }>;
 }
 
@@ -106,9 +107,9 @@ export interface PerformanceLabels {
 
 export const performanceLabels = (
   overview: Pick<PerformanceOverviewView, 'users' | 'keys'>,
-  upstreams: readonly { id: string; name: string; hue: number }[],
+  upstreams: readonly { id: string; name: string; hue: number; cluster?: ClusterRef | null }[],
 ): PerformanceLabels => ({
-  upstreams: new Map(upstreams.map(upstream => [upstream.id, upstream.name])),
+  upstreams: new Map(upstreams.map(upstream => [upstream.id, upstreamLabel(upstream)])),
   upstreamHues: new Map(upstreams.map(upstream => [upstream.id, upstream.hue])),
   users: new Map(overview.users.map(user => [String(user.id), user.username])),
   keys: new Map(overview.keys.map(key => [key.id, key.name])),

@@ -45,6 +45,7 @@ export default [
     route('providers/upstreams/new/:kind', 'routes/dashboard-providers-upstreams-new.tsx'),
     route('providers/upstreams/:id', 'routes/dashboard-providers-upstreams-edit.tsx'),
     route('providers/upstreams/:id/copy', 'routes/dashboard-providers-upstreams-copy.tsx'),
+    route('providers/upstreams/:id/members/:memberId', 'routes/dashboard-providers-upstreams-member.tsx'),
     route('providers/search', 'routes/dashboard-providers-search.tsx'),
     route('providers/proxy', 'routes/dashboard-providers-proxy.tsx'),
     route('providers/model-aliases', 'routes/dashboard-providers-model-aliases.tsx'),
