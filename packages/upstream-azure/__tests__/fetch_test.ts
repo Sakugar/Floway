@@ -35,6 +35,8 @@ const baseRecord: UpstreamRecord = {
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 };
 
 test('audio transcription selects the deployment on every admitted endpoint shape', async () => {

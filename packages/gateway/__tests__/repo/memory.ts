@@ -109,6 +109,7 @@ import { hasLocalManualCatalog } from '../../src/upstreams/models-refresh.ts';
 import { AgentSetupTokenCollisionError } from '@floway-dev/agent-setup';
 import { addDecimalStrings, canonicalPricingSelectorKey, canonicalizePricingSelector, defaultUserPreferences, multiplyDecimalStrings, parseUserPreferences, tokenUsageUnattributedUserId, usageUpstreamDimensionValue, type BillingMetric, type DecimalString, type ModelKind, type PricingSelector, type UserPreferences } from '@floway-dev/protocols/common';
 import { normalizeUpstreamMetricIdentity, upstreamMetricIdentityKey, UpstreamGoneError, type UpstreamModel, type UpstreamModelConfig, type UpstreamModelSource, type UpstreamRecord } from '@floway-dev/upstream';
+import { parseClusterUpstreamConfig } from '@floway-dev/upstream-cluster';
 
 const SEED_ADMIN_USER: User = {
   id: SEED_ADMIN_USER_ID,
@@ -1099,6 +1100,23 @@ class MemoryWebSearchConfigRepo implements WebSearchConfigRepo {
   }
 }
 
+const assertUpstreamClusterMembershipInvariant = (
+  id: string,
+  kind: string,
+  clusterId: string | null,
+  clusterWeight: number | null,
+): void => {
+  if ((clusterId === null) !== (clusterWeight === null)) {
+    throw new Error(`Upstream ${id} violates cluster membership invariant: cluster_id and cluster_weight must both be null or both non-null`);
+  }
+  if (clusterId !== null && kind === 'cluster') {
+    throw new Error(`Cluster upstream ${id} cannot belong to another cluster (${clusterId})`);
+  }
+  if (clusterWeight !== null && (!Number.isInteger(clusterWeight) || clusterWeight < 0)) {
+    throw new Error(`Upstream ${id} has invalid cluster_weight: ${clusterWeight}`);
+  }
+};
+
 const toUpstreamMeta = (record: StoredUpstreamRecord): StoredUpstreamMeta => ({
   id: record.id,
   kind: record.kind,
@@ -1106,6 +1124,8 @@ const toUpstreamMeta = (record: StoredUpstreamRecord): StoredUpstreamMeta => ({
   enabled: record.enabled,
   sortOrder: record.sortOrder,
   hue: record.hue,
+  clusterId: record.clusterId,
+  clusterWeight: record.clusterWeight,
 });
 
 const emptyModelsCacheState = (): UpstreamModelsCacheState => ({
@@ -1201,7 +1221,7 @@ class MemoryUpstreamRepo implements UpstreamRepo {
     const staleBefore = nowMs - AUTOMATIC_REFRESH_INTERVAL_MS;
     const due: DueModelsRefreshCandidate[] = [];
     for (const record of this.sorted()) {
-      if (!record.enabled) continue;
+      if (!record.enabled || record.kind === 'cluster') continue;
       const requiresNetwork = memoryRequiresNetwork(record);
       const isDue = record.modelsCache.revision !== revision
         || record.modelsCache.fetchedAt === null
@@ -1220,10 +1240,18 @@ class MemoryUpstreamRepo implements UpstreamRepo {
     expectedIds: readonly string[],
     assignments: readonly { id: string; sortOrder: number }[],
   ): Promise<StoredUpstreamMeta[] | null> {
-    const current = this.sorted();
+    const current = this.sorted().filter(record => record.clusterId === null);
     if (JSON.stringify(current.map(record => record.id)) !== JSON.stringify(expectedIds)) return null;
     const assignmentIds = assignments.map(assignment => assignment.id);
-    if (new Set(assignmentIds).size !== assignmentIds.length || assignmentIds.some(id => !this.shared.upstreams.has(id))) return null;
+    if (
+      new Set(assignmentIds).size !== assignmentIds.length
+      || assignmentIds.some(id => {
+        const record = this.shared.upstreams.get(id);
+        return record?.clusterId !== null;
+      })
+    ) {
+      return null;
+    }
     const now = new Date().toISOString();
     const updated = assignments.map(({ id, sortOrder }) => {
       const record = this.shared.upstreams.get(id)!;
@@ -1248,12 +1276,15 @@ class MemoryUpstreamRepo implements UpstreamRepo {
   }
 
   insertAtEnd(input: UpstreamInsertInput): Promise<StoredUpstreamRecord | null> {
-    const sortOrder = Math.max(-1, ...[...this.shared.upstreams.values()].map(record => record.sortOrder)) + 1;
+    const targetClusterId = input.upstream.clusterId;
+    const siblings = [...this.shared.upstreams.values()].filter(record => record.clusterId === targetClusterId);
+    const sortOrder = Math.max(-1, ...siblings.map(record => record.sortOrder)) + 1;
     return this.insert({ ...input, upstream: { ...input.upstream, sortOrder } });
   }
 
   insert(input: UpstreamInsertInput): Promise<StoredUpstreamRecord | null> {
     const { upstream, manualModels, modelsWrite } = input;
+    assertUpstreamClusterMembershipInvariant(upstream.id, upstream.kind, upstream.clusterId, upstream.clusterWeight);
     if (this.shared.upstreams.has(upstream.id)) return Promise.resolve(null);
     const cacheAction = modelsWrite?.cacheAction ?? { kind: 'preserve' as const };
     const stored = cloneUpstreamRecord({
@@ -1274,6 +1305,7 @@ class MemoryUpstreamRepo implements UpstreamRepo {
     readonly modelsWrite?: UpstreamModelsWritePayload;
   }): Promise<StoredUpstreamRecord | null> {
     const { previous, upstream, manualModels, modelsWrite } = input;
+    assertUpstreamClusterMembershipInvariant(upstream.id, upstream.kind, upstream.clusterId, upstream.clusterWeight);
     const existing = this.shared.upstreams.get(upstream.id);
     if (existing === undefined || existing.version !== previous.version) return Promise.resolve(null);
     const replaceState = input.replaceState ?? serializeStoredState(previous.state) !== serializeStoredState(upstream.state);
@@ -1341,18 +1373,152 @@ class MemoryUpstreamRepo implements UpstreamRepo {
     };
     return Promise.resolve(true);
   }
+
+  moveIntoCluster(upstreamId: string, clusterId: string, weight = 100): Promise<StoredUpstreamRecord | null> {
+    if (!Number.isInteger(weight) || weight < 0) {
+      throw new Error(`Invalid cluster_weight: ${weight}`);
+    }
+    const target = this.shared.upstreams.get(upstreamId);
+    const cluster = this.shared.upstreams.get(clusterId);
+    if (
+      !target
+      || target.kind === 'cluster'
+      || target.clusterId !== null
+      || cluster?.kind !== 'cluster'
+      || cluster.clusterId !== null
+    ) {
+      return Promise.resolve(null);
+    }
+    const members = [...this.shared.upstreams.values()].filter(r => r.clusterId === clusterId);
+    const sortOrder = Math.max(-1, ...members.map(r => r.sortOrder)) + 1;
+    const updated = cloneUpstreamRecord({
+      ...target,
+      clusterId,
+      clusterWeight: weight,
+      sortOrder,
+      updatedAt: new Date().toISOString(),
+      version: target.version + 1,
+    });
+    this.shared.upstreams.set(upstreamId, updated);
+    return Promise.resolve(cloneUpstreamRecord(updated));
+  }
+
+  moveOutOfCluster(upstreamId: string): Promise<StoredUpstreamRecord | null> {
+    const target = this.shared.upstreams.get(upstreamId);
+    if (target === undefined) return Promise.resolve(null);
+    if (target.clusterId === null) return Promise.resolve(null);
+    const topLevel = [...this.shared.upstreams.values()].filter(r => r.clusterId === null);
+    const sortOrder = Math.max(-1, ...topLevel.map(r => r.sortOrder)) + 1;
+    const updated = cloneUpstreamRecord({
+      ...target,
+      clusterId: null,
+      clusterWeight: null,
+      sortOrder,
+      updatedAt: new Date().toISOString(),
+      version: target.version + 1,
+    });
+    this.shared.upstreams.set(upstreamId, updated);
+    return Promise.resolve(cloneUpstreamRecord(updated));
+  }
+
+  updateMemberWeight(upstreamId: string, weight: number): Promise<StoredUpstreamRecord | null> {
+    if (!Number.isInteger(weight) || weight < 0) {
+      throw new Error(`Invalid cluster_weight: ${weight}`);
+    }
+    const target = this.shared.upstreams.get(upstreamId);
+    if (target === undefined) return Promise.resolve(null);
+    if (target.clusterId === null) return Promise.resolve(null);
+    const updated = cloneUpstreamRecord({
+      ...target,
+      clusterWeight: weight,
+      updatedAt: new Date().toISOString(),
+      version: target.version + 1,
+    });
+    this.shared.upstreams.set(upstreamId, updated);
+    return Promise.resolve(cloneUpstreamRecord(updated));
+  }
+
+  reorderClusterMembers(clusterId: string, memberIds: readonly string[]): Promise<boolean> {
+    if (new Set(memberIds).size !== memberIds.length) return Promise.resolve(false);
+    const current = this.sorted().filter(r => r.clusterId === clusterId);
+    if (current.length !== memberIds.length) return Promise.resolve(false);
+    const currentSet = new Set(current.map(member => member.id));
+    if (memberIds.some(id => !currentSet.has(id))) return Promise.resolve(false);
+    if (memberIds.length === 0) return Promise.resolve(true);
+    const now = new Date().toISOString();
+    memberIds.forEach((id, sortOrder) => {
+      const record = this.shared.upstreams.get(id)!;
+      this.shared.upstreams.set(
+        id,
+        cloneUpstreamRecord({ ...record, sortOrder, updatedAt: now, version: record.version + 1 }),
+      );
+    });
+    return Promise.resolve(true);
+  }
+
+  listMembersByClusterId(clusterId: string): Promise<StoredUpstreamRecord[]> {
+    return Promise.resolve(
+      this.sorted()
+        .filter(record => record.clusterId === clusterId)
+        .map(cloneUpstreamRecord),
+    );
+  }
+
+  async deleteCluster(
+    clusterId: string,
+    memberAction?: 'release' | 'delete',
+  ): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'has_members' }> {
+    const cluster = this.shared.upstreams.get(clusterId);
+    if (cluster?.kind !== 'cluster') return { ok: false, error: 'not_found' };
+    const members = this.sorted().filter(record => record.clusterId === clusterId);
+    if (members.length > 0 && memberAction === undefined) {
+      return { ok: false, error: 'has_members' };
+    }
+    for (const member of members) {
+      if (memberAction === 'release') await this.moveOutOfCluster(member.id);
+      else if (memberAction === 'delete') await this.delete(member.id);
+    }
+    await this.delete(clusterId);
+    return { ok: true };
+  }
 }
 
 class MemoryUpstreamModelsRepo implements UpstreamModelsRepo {
   constructor(private readonly shared: MemoryUpstreamStore) {}
 
-  private sortedUpstreams(upstreamIds: readonly string[] | null): StoredUpstreamRecord[] {
-    const all = [...this.shared.upstreams.values()]
-      .filter(u => u.enabled)
-      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    if (upstreamIds === null) return all;
-    const rank = new Map(upstreamIds.map((id, index) => [id, index] as const));
-    return all.filter(u => rank.has(u.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+  private activeEntries(filter?: {
+    readonly include?: readonly string[];
+    readonly exclude?: readonly string[];
+  }): { readonly upstream: StoredUpstreamRecord; readonly parentCluster: StoredUpstreamRecord | null }[] {
+    const includeSet = filter?.include !== undefined ? new Set(filter.include) : null;
+    const excludeSet = filter?.exclude !== undefined && filter.exclude.length > 0 ? new Set(filter.exclude) : null;
+
+    const entries: { readonly upstream: StoredUpstreamRecord; readonly parentCluster: StoredUpstreamRecord | null }[] = [];
+    for (const u of this.shared.upstreams.values()) {
+      if (!u.enabled || u.kind === 'cluster') continue;
+      let parentCluster: StoredUpstreamRecord | null = null;
+      if (u.clusterId !== null) {
+        const candidate = this.shared.upstreams.get(u.clusterId);
+        if (candidate?.kind !== 'cluster' || !candidate.enabled) continue;
+        parentCluster = candidate;
+      }
+      const effectiveId = parentCluster?.id ?? u.id;
+      if (includeSet !== null && !includeSet.has(effectiveId)) continue;
+      if (excludeSet?.has(effectiveId)) continue;
+      entries.push({ upstream: u, parentCluster });
+    }
+
+    entries.sort((a, b) => {
+      const topA = a.parentCluster ?? a.upstream;
+      const topB = b.parentCluster ?? b.upstream;
+      return topA.sortOrder - topB.sortOrder
+        || topA.createdAt.localeCompare(topB.createdAt)
+        || topA.id.localeCompare(topB.id)
+        || a.upstream.sortOrder - b.upstream.sortOrder
+        || a.upstream.createdAt.localeCompare(b.upstream.createdAt)
+        || a.upstream.id.localeCompare(b.upstream.id);
+    });
+    return entries;
   }
 
   resolve(input: {
@@ -1364,13 +1530,27 @@ class MemoryUpstreamModelsRepo implements UpstreamModelsRepo {
     if (input.upstreamIds !== null && input.upstreamIds.length === 0) return Promise.resolve([]);
 
     const modelIdSet = new Set(modelIds);
-    const orderedUpstreams = this.sortedUpstreams(input.upstreamIds);
+    const ordered = this.activeEntries(input.upstreamIds !== null ? { include: input.upstreamIds } : undefined);
+    const clusterMetaById = new Map<string, ResolvedUpstreamModelMatch['cluster']>();
     const matches: ResolvedUpstreamModelMatch[] = [];
 
-    for (const upstream of orderedUpstreams) {
+    for (const { upstream, parentCluster } of ordered) {
       const disabled = new Set(upstream.disabledPublicModelIds);
       const entries = this.shared.models.get(upstream.id) ?? [];
       const clonedUpstream = cloneUpstreamRecord(upstream);
+      let cluster: ResolvedUpstreamModelMatch['cluster'];
+      if (parentCluster !== null) {
+        cluster = clusterMetaById.get(parentCluster.id);
+        if (cluster === undefined) {
+          cluster = {
+            id: parentCluster.id,
+            name: parentCluster.name,
+            hue: parentCluster.hue,
+            config: parseClusterUpstreamConfig(parentCluster.config),
+          };
+          clusterMetaById.set(parentCluster.id, cluster);
+        }
+      }
       const allowsUnprefixed = upstream.modelPrefix === null || upstream.modelPrefix.addressable.includes('unprefixed');
       const allowsPrefixed = upstream.modelPrefix?.addressable.includes('prefixed') ?? false;
 
@@ -1382,6 +1562,7 @@ class MemoryUpstreamModelsRepo implements UpstreamModelsRepo {
             matchedForm: 'unprefixed',
             upstream: clonedUpstream,
             model: structuredClone(entry.model),
+            ...(cluster !== undefined ? { cluster } : {}),
           });
         }
       }
@@ -1398,6 +1579,7 @@ class MemoryUpstreamModelsRepo implements UpstreamModelsRepo {
               matchedForm: 'prefixed',
               upstream: clonedUpstream,
               model: structuredClone(entry.model),
+              ...(cluster !== undefined ? { cluster } : {}),
             });
           }
         }
@@ -1413,26 +1595,29 @@ class MemoryUpstreamModelsRepo implements UpstreamModelsRepo {
     const include = filter?.include;
     const exclude = filter?.exclude;
     if (include?.length === 0) return Promise.resolve({ upstreams: [], modelsByUpstream: new Map() });
-    let orderedUpstreams = include !== undefined && filter?.preserveIncludeOrder === true
-      ? this.sortedUpstreams(include)
-      : this.sortedUpstreams(null);
-    if (include !== undefined && filter?.preserveIncludeOrder !== true) {
-      const includeSet = new Set(include);
-      orderedUpstreams = orderedUpstreams.filter(u => includeSet.has(u.id));
-    }
-    if (exclude !== undefined && exclude.length > 0) {
-      const excludeSet = new Set(exclude);
-      orderedUpstreams = orderedUpstreams.filter(u => !excludeSet.has(u.id));
-    }
-    const upstreams: CatalogUpstreamRow[] = orderedUpstreams.map(u => ({
+    const ordered = this.activeEntries({
+      ...(include !== undefined ? { include } : {}),
+      ...(exclude !== undefined ? { exclude } : {}),
+    });
+    const upstreams: CatalogUpstreamRow[] = ordered.map(({ upstream: u, parentCluster: c }) => ({
       id: u.id,
       kind: u.kind,
       name: u.name,
       hue: u.hue,
       modelPrefix: structuredClone(u.modelPrefix),
+      clusterWeight: u.clusterWeight,
+      ...(c !== null
+        ? {
+            cluster: {
+              id: c.id,
+              name: c.name,
+              hue: c.hue,
+            },
+          }
+        : {}),
     }));
     const modelsByUpstream = new Map<string, UpstreamModel[]>();
-    for (const u of orderedUpstreams) {
+    for (const { upstream: u } of ordered) {
       const disabled = new Set(u.disabledPublicModelIds);
       const active = (this.shared.models.get(u.id) ?? [])
         .filter(entry => !disabled.has(entry.model.id))
@@ -1446,25 +1631,31 @@ class MemoryUpstreamModelsRepo implements UpstreamModelsRepo {
     readonly upstreamId: string;
     readonly addressableId: string;
   }[]> {
-    const wanted = new Set(upstreamIds);
-    if (wanted.size === 0) return Promise.resolve([]);
+    if (upstreamIds.length === 0) return Promise.resolve([]);
     const out: { readonly upstreamId: string; readonly addressableId: string }[] = [];
-    for (const u of this.shared.upstreams.values()) {
-      if (!u.enabled || !wanted.has(u.id)) continue;
+    const seenPairs = new Set<string>();
+    for (const { upstream: u, parentCluster: c } of this.activeEntries({ include: upstreamIds })) {
+      const effectiveId = c?.id ?? u.id;
       const disabled = new Set(u.disabledPublicModelIds);
       const seenModelIds = new Set<string>();
       for (const entry of this.shared.models.get(u.id) ?? []) {
         if (disabled.has(entry.model.id) || seenModelIds.has(entry.model.id)) continue;
         seenModelIds.add(entry.model.id);
+        const push = (addressableId: string) => {
+          const key = `${effectiveId}\0${addressableId}`;
+          if (seenPairs.has(key)) return;
+          seenPairs.add(key);
+          out.push({ upstreamId: effectiveId, addressableId });
+        };
         if (u.modelPrefix === null) {
-          out.push({ upstreamId: u.id, addressableId: entry.model.id });
+          push(entry.model.id);
           continue;
         }
         if (u.modelPrefix.addressable.includes('unprefixed')) {
-          out.push({ upstreamId: u.id, addressableId: entry.model.id });
+          push(entry.model.id);
         }
         if (u.modelPrefix.addressable.includes('prefixed')) {
-          out.push({ upstreamId: u.id, addressableId: `${u.modelPrefix.prefix}${entry.model.id}` });
+          push(`${u.modelPrefix.prefix}${entry.model.id}`);
         }
       }
     }

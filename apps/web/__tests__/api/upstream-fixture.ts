@@ -22,6 +22,8 @@ const commonFields = {
   proxy_fallback_list: [],
   model_prefix: null,
   hue: 210,
+  cluster_id: null,
+  cluster_weight: null,
   modelsCache: { fetchedAt: null, lastError: null, modelCount: null },
 } satisfies Omit<UpstreamRecord, 'id' | 'kind' | 'config' | 'state' | 'manual_models'>;
 

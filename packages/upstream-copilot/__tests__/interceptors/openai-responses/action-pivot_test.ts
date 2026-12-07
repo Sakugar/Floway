@@ -52,6 +52,8 @@ test('Copilot provider terminal dispatches on post-chain ctx.action (interceptor
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     config: {
       githubHost: 'github.com',
       githubToken: `ghu_${crypto.randomUUID().replace(/-/g, '')}`,

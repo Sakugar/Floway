@@ -23,6 +23,8 @@ const buildCustomUpstream = (ingressHeadersRules: CustomIngressHeaderRule[]): Up
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: {
     baseUrl: 'https://custom.example.com',
     apiKey: 'sk-test',

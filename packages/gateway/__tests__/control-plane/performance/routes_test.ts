@@ -15,7 +15,6 @@ test('/api/performance/overview keeps only the none axis global for a non-admin'
     serverSecret: '00'.repeat(32),
     createdAt: '2026-04-30T00:00:00.000Z',
     upstreamIds: null,
-    randomizeUpstreams: false,
     deletedAt: null,
     dumpRetentionSeconds: null,
     openaiResponsesRetentionSeconds: 0,
@@ -45,7 +44,7 @@ test('/api/performance/overview keeps only the none axis global for a non-admin'
   assertEquals(body.axes.userId.map((row: { group: string; requests: number }) => [row.group, row.requests]), [['2', 1]]);
   assertEquals(body.users.map((user: { id: number }) => user.id), [2]);
   assertEquals(body.dimensionValues.userIds, [2]);
-  assertEquals(body.upstreams, [{ id: 'copilot:1', name: 'Self visible', hue: 210 }]);
+  assertEquals(body.upstreams, [{ id: 'copilot:1', name: 'Self visible', hue: 210, cluster: null }]);
 
   const useSlice = (query: string) => requestApp(
     `/api/performance/overview?format=buckets&start=2026-04-30T00&end=2026-05-01T00&bucket=day&${query}`,
@@ -80,7 +79,6 @@ test('/api/performance/overview narrows an administrator to their own keys under
     serverSecret: '00'.repeat(32),
     createdAt: '2026-04-30T00:00:00.000Z',
     upstreamIds: null,
-    randomizeUpstreams: false,
     deletedAt: null,
     dumpRetentionSeconds: null,
     openaiResponsesRetentionSeconds: 0,

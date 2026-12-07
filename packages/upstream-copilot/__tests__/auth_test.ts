@@ -33,6 +33,8 @@ const createRepoAndClearCache = (): UpstreamRuntimeRepo => {
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     config: { githubHost: 'github.com', githubToken: 'ghu_test', user: { id: 1, login: 't', name: null, avatar_url: '' } },
   };
   clearInProcessCopilotTokenCache();
@@ -256,6 +258,8 @@ test('copilotAuthedFetch persists a minted token even when the row changed durin
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     config: { githubHost: 'github.com', githubToken: 'ghu_test', user: { id: 1, login: 't', name: null, avatar_url: '' } },
   };
   const repo = stubUpstreamRuntimeRepo({

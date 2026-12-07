@@ -32,6 +32,8 @@ const upstream: UpstreamRecord = {
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: {
     githubHost: 'github.com',
     githubToken: 'ghu_test',

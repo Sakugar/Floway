@@ -20,6 +20,8 @@ const custom: UpstreamRecord = {
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: {
     baseUrl: 'https://api.example.com',
     ingressHeadersRules: [{ key: 'x-route', value: '' }],

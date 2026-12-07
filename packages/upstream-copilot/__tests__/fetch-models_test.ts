@@ -23,6 +23,8 @@ const createRepoAndConfig = (): { config: { id: string; githubHost: string; gith
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     config: { githubHost: 'github.com', githubToken, user: { id: 1, login: 't', name: null, avatar_url: '' } },
   };
   const repo = stubUpstreamRuntimeRepo({

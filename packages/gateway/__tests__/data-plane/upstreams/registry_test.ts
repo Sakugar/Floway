@@ -26,6 +26,8 @@ test('listCatalog returns enabled upstreams in sort order and silently drops del
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     state: null,
   }, {
     manualModels: [{ upstreamModelId: 'gpt-prod', kind: 'chat', endpoints: { openaiChatCompletions: {} } }],
@@ -38,11 +40,11 @@ test('listCatalog returns enabled upstreams in sort order and silently drops del
 
   // Deleting an upstream does not prune the caps that reference it, so a
   // dangling id narrows the cap instead of failing the principal's requests.
+  // Global upstream sort order is authoritative regardless of include order.
   const filtered = await repo.upstreamModels.listCatalog({
     include: ['up_ghost', 'up_copilot', 'up_custom'],
-    preserveIncludeOrder: true,
   });
-  assertEquals(filtered.upstreams.map(upstream => upstream.id), ['up_copilot', 'up_custom']);
+  assertEquals(filtered.upstreams.map(upstream => upstream.id), ['up_custom', 'up_copilot']);
 });
 
 // Lane selection and per-model prices belong to provider-kimi-code; this

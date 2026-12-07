@@ -253,6 +253,8 @@ test('POST /api/upstreams/:id/list-models reads the saved config and publishes a
     proxyFallbackList: MOCKED_FETCH_EGRESS,
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     config: { ...customConfig, apiKey: 'sk-refresh' },
     state: null,
   };

@@ -26,7 +26,7 @@ const draft = () => ({ ...blueprintUpstreamRecord('kimi-code'), config, proxy_fa
 const kimiRecord = (overrides: Partial<UpstreamRecord> = {}): UpstreamRecord => ({
   id: 'up_kimi_code', kind: 'kimi-code', config, state: null, name: 'Kimi Code', enabled: true,
   usageRefreshIntervalMinutes: 5, sortOrder: 0, createdAt: '', updatedAt: '', flagOverrides: {},
-  disabledPublicModelIds: [], proxyFallbackList: MOCKED_FETCH_EGRESS, modelPrefix: null, hue: 210, ...overrides,
+  disabledPublicModelIds: [], proxyFallbackList: MOCKED_FETCH_EGRESS, modelPrefix: null, hue: 210, clusterId: null, clusterWeight: null, ...overrides,
 });
 
 test('draft quota and optional profile probes use coding auth and do not persist a record', async () => {

@@ -30,6 +30,8 @@ const makeRecord = (state: ChatGPTUpstreamState): UpstreamRecord => ({
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 });
 
 const baseAccount = {

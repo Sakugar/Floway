@@ -190,6 +190,8 @@ beforeEach(async () => {
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
     config: {
       baseUrl: 'https://unused.example.com',
       ingressHeadersRules: [],

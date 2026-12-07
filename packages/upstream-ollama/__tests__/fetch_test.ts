@@ -25,6 +25,8 @@ const baseRecord: UpstreamRecord = {
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 };
 
 test('Authorization header is omitted entirely when apiKey is absent (local daemon)', async () => {

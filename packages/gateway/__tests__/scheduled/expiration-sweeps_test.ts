@@ -23,7 +23,6 @@ const key = (now: number): ApiKey => ({
   serverSecret: '55'.repeat(32),
   createdAt: new Date(now).toISOString(),
   upstreamIds: null,
-  randomizeUpstreams: false,
   deletedAt: null,
   dumpRetentionSeconds: 3600,
   openaiResponsesRetentionSeconds: OPENAI_RESPONSES_RETENTION_SECONDS,

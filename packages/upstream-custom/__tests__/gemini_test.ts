@@ -24,6 +24,8 @@ const buildUpstream = (baseUrl = 'https://generativelanguage.googleapis.com'): U
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: {
     baseUrl,
     apiKey: 'AIza-test',

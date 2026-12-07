@@ -55,6 +55,8 @@ export const vertexRecord = (config: Record<string, unknown>, id = nextUpstreamI
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 });
 
 export const vertexRuntimeRepo = (initial: UpstreamRecord): {

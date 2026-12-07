@@ -28,7 +28,6 @@ const seedKey = (repo: SqlRepo): Promise<void> => repo.apiKeys.save({
   serverSecret: '00'.repeat(32),
   createdAt: '2026-07-26T00:00:00.000Z',
   upstreamIds: null,
-  randomizeUpstreams: false,
   deletedAt: null,
   dumpRetentionSeconds: null,
   openaiResponsesRetentionSeconds: 0,
@@ -103,6 +102,8 @@ test('repository JSON codecs round-trip upstream, alias, and OpenAI Responses st
     proxyFallbackList: [],
     modelPrefix: null,
     hue: 210,
+    clusterId: null,
+    clusterWeight: null,
   };
   const inserted = await repo.upstreams.insert({ upstream: upstreamRecord });
   if (inserted === null) throw new Error('expected upstream fixture insert');

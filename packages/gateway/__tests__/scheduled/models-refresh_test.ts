@@ -32,6 +32,8 @@ const custom = (id: string, enabled: boolean): UpstreamRecord => ({
   proxyFallbackList: [{ id: 'direct_fetch' }],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 });
 
 test('scheduled maintenance submits enabled refreshes without waiting for model I/O', async () => {

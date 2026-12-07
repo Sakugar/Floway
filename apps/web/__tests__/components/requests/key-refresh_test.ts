@@ -10,7 +10,6 @@ const key = (id: string): ApiKey => ({
   created_at: '',
   last_used_at: null,
   upstream_ids: null,
-  randomize_upstreams: false,
   dump_retention_seconds: 3600,
   responses_retention_seconds: 0,
 });

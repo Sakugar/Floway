@@ -38,6 +38,8 @@ const makeRecord = (state: ClaudeCodeUpstreamState): UpstreamRecord => ({
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 });
 
 const baseAccount: ClaudeCodeUpstreamState['accounts'][number] = {

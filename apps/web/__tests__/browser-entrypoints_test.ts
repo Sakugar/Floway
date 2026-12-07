@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 const webRoot = resolve(repoRoot, 'apps/web');
-const packages = ['agent-setup', 'gateway', 'protocols', 'upstream', 'upstream-custom', 'proxy'];
+const packages = ['agent-setup', 'gateway', 'protocols', 'upstream', 'upstream-cluster', 'upstream-custom', 'proxy'];
 
 const browserGuard = (): Plugin => ({
   name: 'browser-boundary-guard',

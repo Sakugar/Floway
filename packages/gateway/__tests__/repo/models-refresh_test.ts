@@ -26,6 +26,8 @@ const record: UpstreamRecord = {
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 };
 
 const factories: [string, () => Promise<Repo>][] = [

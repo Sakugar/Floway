@@ -28,7 +28,6 @@ test('a cold candidate read returns empty without triggering upstream I/O', asyn
     async () => {
       const result = await enumerateModelCandidates({
         upstreamIds: null,
-        randomizeUpstreams: false,
         model: 'eventual-model',
         kind: 'chat',
         runtimeLocation: 'TEST',
@@ -41,7 +40,7 @@ test('a cold candidate read returns empty without triggering upstream I/O', asyn
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test('randomizes upstream candidate groups without splitting or reordering a group', async () => {
+test('preserves global upstream sort order even when upstreamIds lists ids in reverse order', async () => {
   const { repo } = await setupAppTest();
   await repo.upstreams.deleteAll();
   for (const [id, name, sortOrder] of [['up_a', 'A', 1], ['up_b', 'B', 2]] as const) {
@@ -63,23 +62,16 @@ test('randomizes upstream candidate groups without splitting or reordering a gro
       throw new Error(`Unhandled fetch ${request.url}`);
     },
     async () => {
-      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
-      try {
-        const resolved = await enumerateModelCandidates({
-          upstreamIds: null,
-          randomizeUpstreams: true,
-          model: 'or/gpt-4o',
-          kind: 'chat',
-          runtimeLocation: 'TEST',
-        });
-        assertEquals(
-          resolved.candidates.map(candidate => `${candidate.model.id}@${candidate.upstream.upstreamId}`),
-          ['or/gpt-4o@up_b', 'gpt-4o@up_b', 'or/gpt-4o@up_a', 'gpt-4o@up_a'],
-        );
-        expect(random).toHaveBeenCalledOnce();
-      } finally {
-        random.mockRestore();
-      }
+      const resolved = await enumerateModelCandidates({
+        upstreamIds: ['up_b', 'up_a'],
+        model: 'or/gpt-4o',
+        kind: 'chat',
+        runtimeLocation: 'TEST',
+      });
+      assertEquals(
+        resolved.candidates.map(candidate => `${candidate.model.id}@${candidate.upstream.upstreamId}`),
+        ['or/gpt-4o@up_a', 'gpt-4o@up_a', 'or/gpt-4o@up_b', 'gpt-4o@up_b'],
+      );
     },
   );
 });
@@ -113,11 +105,11 @@ test('enumerateModelCandidates: healthy upstream still resolves alongside a reje
       throw new Error(`Unhandled fetch ${request.url}`);
     },
     async () => {
-      const resolvedExisting = await enumerateModelCandidates({ upstreamIds: null, randomizeUpstreams: false, model: 'ok-model', kind: 'chat', runtimeLocation: 'TEST' });
+      const resolvedExisting = await enumerateModelCandidates({ upstreamIds: null, model: 'ok-model', kind: 'chat', runtimeLocation: 'TEST' });
       assertEquals(resolvedExisting.candidates.map(m => m.upstream.upstreamId), ['up_ok']);
       assertEquals(resolvedExisting.candidates[0]?.model.id, 'ok-model');
 
-      const resolvedMissing = await enumerateModelCandidates({ upstreamIds: null, randomizeUpstreams: false, model: 'unknown-model', kind: 'chat', runtimeLocation: 'TEST' });
+      const resolvedMissing = await enumerateModelCandidates({ upstreamIds: null, model: 'unknown-model', kind: 'chat', runtimeLocation: 'TEST' });
       assertEquals(resolvedMissing.candidates.length, 0);
     },
   );
@@ -179,7 +171,7 @@ describe('enumerateModelCandidates alias walk (flat + dedup)', () => {
       buildCatalogFetch({ up_a: ['gpt-5'], up_b: ['claude'] }),
       async () => {
         const resolved = await enumerateModelCandidates({
-          upstreamIds: null, randomizeUpstreams: false, model: 'interleaved-duplicates', kind: 'chat', runtimeLocation: 'TEST',
+          upstreamIds: null, model: 'interleaved-duplicates', kind: 'chat', runtimeLocation: 'TEST',
         });
         expect(resolved.candidates.map(candidate => ({
           binding: `${candidate.model.id}@${candidate.upstream.upstreamId}`,

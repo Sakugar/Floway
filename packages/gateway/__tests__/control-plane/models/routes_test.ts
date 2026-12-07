@@ -19,6 +19,8 @@ const azureUpstream = (): UpstreamRecord => ({
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: {
     endpoint: 'https://example.openai.azure.com',
     apiKey: 'az-key',

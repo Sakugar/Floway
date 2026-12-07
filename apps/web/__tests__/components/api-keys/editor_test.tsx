@@ -9,7 +9,6 @@ import { renderInApp } from '../../render';
 
 const apiKey: ApiKey = {
   id: 'empty', name: 'Empty key', key: 'sk-empty', upstream_ids: [],
-  randomize_upstreams: false,
   created_at: '2026-01-01T00:00:00.000Z', last_used_at: null,
   dump_retention_seconds: null, responses_retention_seconds: 0,
 };

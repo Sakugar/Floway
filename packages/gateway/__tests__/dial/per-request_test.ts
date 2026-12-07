@@ -36,6 +36,8 @@ const upstream = (id: string, proxyFallbackList: ProxyFallbackEntry[]) => ({
   proxyFallbackList,
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: COPILOT_CONFIG,
   state: null,
 });

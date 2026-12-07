@@ -14,6 +14,7 @@ const wrap = (config: unknown): UpstreamRecord => ({
   id: 'up', kind: 'claude-code', name: 'n', enabled: true, usageRefreshIntervalMinutes: 0, sortOrder: 0,
   createdAt: '', updatedAt: '', config: config as UpstreamRecord['config'], state: null,
   flagOverrides: {}, disabledPublicModelIds: [], proxyFallbackList: [], modelPrefix: null, hue: 210,
+  clusterId: null, clusterWeight: null,
 });
 
 describe('assertClaudeCodeUpstreamRecord (config validation)', () => {

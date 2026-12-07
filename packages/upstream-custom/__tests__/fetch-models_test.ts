@@ -19,6 +19,8 @@ const upstreamRecord = () => ({
   modelPrefix: null,
   modelsCache: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   config: {
     baseUrl: 'https://custom.example.com',
     apiKey: 'token',

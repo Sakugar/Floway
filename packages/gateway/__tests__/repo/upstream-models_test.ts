@@ -39,6 +39,8 @@ const baseUpstream = (overrides: Partial<UpstreamRecord> & Pick<UpstreamRecord, 
   proxyFallbackList: [{ id: 'direct_fetch' }],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
   ...overrides,
 });
 
@@ -228,7 +230,7 @@ describe.each(factories)('%s upstream models repository', (_name, createRepo) =>
 
     expect(await repo.upstreams.listIds()).toEqual(['up_dual_kind']);
     expect(await repo.upstreams.listMeta()).toEqual([
-      { id: 'up_dual_kind', kind: 'custom', name: 'up_dual_kind', enabled: true, sortOrder: 1, hue: 210 },
+      { id: 'up_dual_kind', kind: 'custom', name: 'up_dual_kind', enabled: true, sortOrder: 1, hue: 210, clusterId: null, clusterWeight: null },
     ]);
     expect(await repo.upstreams.getMetaByIds(['up_dual_kind', 'missing'])).toHaveLength(1);
   });
@@ -403,7 +405,6 @@ test('scoped non-admin /v1/models pre-prunes upstreams, honors model rules, pres
     deletedAt: null,
     dumpRetentionSeconds: null,
     openaiResponsesRetentionSeconds: 0,
-    randomizeUpstreams: false,
   });
 
   const scopedSession = await repo.sessions.create(scopedKey.userId);

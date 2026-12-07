@@ -23,6 +23,8 @@ const baseRecord: UpstreamRecord = {
   proxyFallbackList: [],
   modelPrefix: null,
   hue: 210,
+  clusterId: null,
+  clusterWeight: null,
 };
 
 test('assertAzureUpstreamRecord validates Azure opaque config strictly', () => {
