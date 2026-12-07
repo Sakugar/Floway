@@ -15,6 +15,7 @@ import { mergeCopilotVariants } from './merge-variants.ts';
 import { CONTEXT_1M_BETA, copilotModelSupportsFastVariant, type ModelSelectionHints, resolveCopilotRawModel } from './model-selection.ts';
 import { copilotVariantIndex } from './model-variants.ts';
 import { pricingForCopilotPublicModelId } from './pricing.ts';
+import { copilotQuotaExhaustedUntil, copilotQuotaWindows } from './quota-restriction.ts';
 import { runCopilotScheduledTask } from './scheduled.ts';
 import { readCopilotUpstreamState, type CopilotUpstreamState } from './state.ts';
 import type { CopilotRawModel } from './types.ts';
@@ -257,7 +258,13 @@ const finalizeCopilotModels = (
 
 export const createCopilotUpstream = (record: UpstreamRecord): Upstream => {
   const copilot = assertCopilotUpstreamRecord(record);
-  const upstreamConfig = { id: copilot.id, githubHost: copilot.config.githubHost, githubToken: copilot.config.githubToken };
+  const quotaSnapshot = readCopilotUpstreamState(record.state).quotaSnapshot;
+  const upstreamConfig = {
+    id: copilot.id,
+    githubHost: copilot.config.githubHost,
+    githubToken: copilot.config.githubToken,
+    quotaExhaustedUntil: copilotQuotaExhaustedUntil(quotaSnapshot, Date.now()),
+  };
 
   const call = async (
     transport: (config: typeof upstreamConfig, init: FetchInit, options: CopilotDataPlaneFetchOptions) => Promise<Response>,
@@ -577,6 +584,7 @@ export const createCopilotUpstream = (record: UpstreamRecord): Upstream => {
     kind: 'copilot',
     name: copilot.name,
     inboundHeaderAllowlist: [],
+    quotaWindows: copilotQuotaWindows(quotaSnapshot),
     instance,
   };
 };

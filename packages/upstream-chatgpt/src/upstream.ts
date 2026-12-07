@@ -6,6 +6,7 @@ import { callChatGPTAlphaSearch, callChatGPTOpenAIImagesEdits, callChatGPTOpenAI
 import { CHATGPT_OPENAI_RESPONSES_BOUNDARY } from './interceptors/openai-responses/index.ts';
 import type { OpenAIResponsesBoundaryCtx } from './interceptors/openai-responses/types.ts';
 import { chatgptImageUpstreamModel, chatgptPlanSupportsImages, chatgptRawToUpstreamModel, fetchChatGPTCatalog } from './models.ts';
+import { chatgptQuotaWindows } from './quota-restriction.ts';
 import { assertChatGPTUpstreamState, findChatGPTAccountIndex, persistChatGPTRefreshTokenRotation, persistChatGPTTerminalState } from './state.ts';
 import { runChatGPTScheduledTask } from './usage-probe.ts';
 import { runInterceptors } from '@floway-dev/interceptor';
@@ -172,6 +173,7 @@ export const createChatGPTUpstream = (record: UpstreamRecord): Upstream => {
     kind: 'chatgpt',
     name: record.name,
     inboundHeaderAllowlist: INBOUND_HEADER_ALLOWLIST,
+    quotaWindows: chatgptQuotaWindows(locateActiveAccount(record.state).account),
     instance,
   };
 };

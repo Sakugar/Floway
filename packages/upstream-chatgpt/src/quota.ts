@@ -14,7 +14,7 @@ export const chatgptQuotaActiveLimitKey = (snapshot: ChatGPTQuotaSnapshot): stri
 // https://github.com/openai/codex/blob/602d2add6e6df7e2c301c0507434b02a7463337d/codex-rs/codex-api/src/rate_limits.rs
 // This is the latest KNOWN timed quota restriction, not a recovery guarantee:
 // an exhausted window without a reset remains in the snapshot but cannot date it.
-const chatgptQuotaRestrictionUntil = (snapshot: ChatGPTQuotaSnapshot): string | undefined => {
+export const chatgptQuotaRestrictionUntil = (snapshot: ChatGPTQuotaSnapshot): string | undefined => {
   const horizons = [
     [snapshot.primary_used_percent, snapshot.primary_reset_after_at],
     [snapshot.secondary_used_percent, snapshot.secondary_reset_after_at],

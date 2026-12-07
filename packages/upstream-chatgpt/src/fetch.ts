@@ -16,6 +16,7 @@ import {
 } from './constants.ts';
 import { sha256JsonUuid, uuidV7 } from './ids.ts';
 import { chatgptModelUsesResponsesLite, chatgptPlanSupportsImages } from './models.ts';
+import { chatgptQuotaExhaustedUntil } from './quota-restriction.ts';
 import {
   hasChatGPTQuotaReading,
   parseChatGPTQuotaHeaders,
@@ -136,6 +137,12 @@ export const callChatGPTOpenAIImagesEdits = async (opts: CallChatGPTOpenAIImages
 const prepareChatGPTCall = async (opts: ChatGPTBackendCallBase): Promise<{ ok: true; accessToken: ChatGPTAccessTokenEntry } | { ok: false; response: Response }> => {
   if (opts.account.state !== 'active') {
     return { ok: false, response: synthetic503(`ChatGPT upstream is ${opts.account.state}`) };
+  }
+
+  const now = Date.now();
+  const exhaustedUntil = chatgptQuotaExhaustedUntil(opts.account, now);
+  if (exhaustedUntil !== undefined) {
+    return { ok: false, response: quotaExhausted429(exhaustedUntil, now) };
   }
 
   try {
@@ -881,6 +888,23 @@ const synthetic503 = (message: string): Response => new Response(JSON.stringify(
   status: 503,
   headers: { 'content-type': 'application/json' },
 });
+
+const quotaExhausted429 = (until: number, now: number): Response => new Response(
+  JSON.stringify({
+    error: {
+      type: 'usage_limit_reached',
+      message: `The ChatGPT usage limit has been reached until ${new Date(until).toISOString()}.`,
+      resets_at: String(Math.ceil(until / 1000)),
+    },
+  }),
+  {
+    status: 429,
+    headers: {
+      'content-type': 'application/json',
+      'retry-after': String(Math.max(1, Math.ceil((until - now) / 1000))),
+    },
+  },
+);
 
 const chatgptRefreshFailed = async (opts: ChatGPTBackendCallBase, err: ChatGPTOAuthSessionTerminatedError): Promise<{ ok: false; response: Response }> => {
   await opts.effects.persistTerminalState('refresh_failed', err.upstreamMessage);

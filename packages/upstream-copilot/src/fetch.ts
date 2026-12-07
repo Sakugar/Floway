@@ -2,7 +2,9 @@ import { copilotAuthedFetch, isCopilotTokenFetchError, type CopilotAuth } from '
 import { parseCopilotQuotaHeaders, putCopilotQuota } from './quota.ts';
 import type { FetchInit, UpstreamFetchOptions, UpstreamRuntimeRepo } from '@floway-dev/upstream';
 
-export type CopilotFetchConfig = CopilotAuth;
+export interface CopilotFetchConfig extends CopilotAuth {
+  quotaExhaustedUntil?: number | undefined;
+}
 
 export interface CopilotDataPlaneFetchOptions extends UpstreamFetchOptions {
   repo: UpstreamRuntimeRepo;
@@ -43,6 +45,22 @@ const captureQuotaFireAndForget = (
   waitUntil?.(persist);
 };
 
+const quotaExhausted429 = (until: number, now: number): Response => new Response(
+  JSON.stringify({
+    error: {
+      code: 'copilot_quota_exhausted',
+      message: `This Copilot seat has no AI Credits left until ${new Date(until).toISOString()}.`,
+    },
+  }),
+  {
+    status: 429,
+    headers: {
+      'content-type': 'application/json',
+      'retry-after': String(Math.max(1, Math.ceil((until - now) / 1000))),
+    },
+  },
+);
+
 // Token-exchange failures surface as regular OpenAI Responses so callers handle them via the same 4xx/5xx path.
 const copilotFetchInternal = async (
   config: CopilotFetchConfig,
@@ -50,6 +68,10 @@ const copilotFetchInternal = async (
   init: FetchInit,
   options: CopilotDataPlaneFetchOptions,
 ): Promise<Response> => {
+  const now = Date.now();
+  if (path !== '/models' && config.quotaExhaustedUntil !== undefined && config.quotaExhaustedUntil > now) {
+    return quotaExhausted429(config.quotaExhaustedUntil, now);
+  }
   const response = await copilotAuthedFetch(path, init, config, {
     headers: options.extraHeaders,
     fetcher: options.fetcher,

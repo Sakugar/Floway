@@ -4,7 +4,9 @@ import { kimiCodeFetch } from './fetch.ts';
 import { selectKimiCodeModel } from './model-selection.ts';
 import { fetchKimiCodeModels } from './models.ts';
 import { scheduleKimiCodeProbes, runKimiCodeScheduledTask } from './probe.ts';
+import { kimiCodeQuotaExhaustedUntil, kimiCodeQuotaWindows } from './quota-restriction.ts';
 import { kimiCodeChatSpeedParser, kimiCodeMessagesSpeedParser, kimiCodeMessagesWireBody, kimiCodeResponsesSpeedParser } from './speed.ts';
+import { readKimiCodeUpstreamState } from './state.ts';
 import { parseAnthropicMessagesStream } from '@floway-dev/protocols/anthropic-messages';
 import { FAST_SERVICE_TIER, isFastServiceTier } from '@floway-dev/protocols/common';
 import { parseOpenAIChatCompletionsStream } from '@floway-dev/protocols/openai-chat-completions';
@@ -40,6 +42,8 @@ const selectMessagesModel = (model: UpstreamModel, speed: unknown) => {
 export const createKimiCodeUpstream = (record: UpstreamRecord): Upstream => {
   const { config } = assertKimiCodeUpstreamRecord(record);
   const enabledFlags = resolveEffectiveFlags([KIMI_CODE_DEFAULT_FLAGS, record.flagOverrides]);
+  const state = readKimiCodeUpstreamState(record.state);
+  const exhaustedUntil = kimiCodeQuotaExhaustedUntil(state, Date.now());
 
   // Forward thinking and effort unchanged. Observed responses echo the id that
   // was requested, so neither this layer nor the caller can tell which model
@@ -49,6 +53,24 @@ export const createKimiCodeUpstream = (record: UpstreamRecord): Upstream => {
   // instead present a request-dependent upstream rule as a gateway limit.
   // https://www.kimi.com/code/docs/en/kimi-code/models.html
   const call = async (path: string, modelId: string, body: Record<string, unknown>, signal: AbortSignal | undefined, headers: HttpHeaderLines, opts: UpstreamCallOptions, probes: boolean) => {
+    const now = Date.now();
+    if (exhaustedUntil !== undefined && exhaustedUntil > now) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            type: 'kimi_code_quota_exhausted',
+            message: `This Kimi Code account has used its allowance until ${new Date(exhaustedUntil).toISOString()}.`,
+          },
+        }),
+        {
+          status: 429,
+          headers: {
+            'content-type': 'application/json',
+            'retry-after': String(Math.max(1, Math.ceil((exhaustedUntil - now) / 1000))),
+          },
+        },
+      );
+    }
     const response = await kimiCodeFetch(config, path,
       { method: 'POST', body: jsonRequestBody({ ...body, model: modelId }), signal },
       { extraHeaders: headers, fetcher: opts.fetcher, wrapUpstreamCall: opts.wrapUpstreamCall });
@@ -117,6 +139,7 @@ export const createKimiCodeUpstream = (record: UpstreamRecord): Upstream => {
     kind: 'kimi-code',
     name: record.name,
     inboundHeaderAllowlist: [],
+    quotaWindows: kimiCodeQuotaWindows(state),
     instance,
   };
 };

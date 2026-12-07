@@ -5,8 +5,9 @@ import { isClaudeCodeShapedRequest } from './detection.ts';
 import { callClaudeCodeAnthropicMessages } from './fetch.ts';
 import { CLAUDE_CODE_ANTHROPIC_MESSAGES_BOUNDARY, type AnthropicMessagesBoundaryCtx } from './interceptors/anthropic-messages/index.ts';
 import { buildClaudeCodeCatalog, fetchClaudeCodeModelsList } from './models.ts';
+import { claudeCodeQuotaWindows } from './quota-windows.ts';
 import { runClaudeCodeScheduledTask } from './scheduled.ts';
-import { assertClaudeCodeUpstreamState } from './state.ts';
+import { assertClaudeCodeUpstreamState, readClaudeCodeUpstreamState } from './state.ts';
 import { runInterceptors } from '@floway-dev/interceptor';
 import type { AnthropicMessagesStreamEventEx } from '@floway-dev/protocols/anthropic-messages';
 import {
@@ -127,6 +128,7 @@ export const createClaudeCodeUpstream = (record: UpstreamRecord): Upstream => {
     kind: 'claude-code',
     name: record.name,
     inboundHeaderAllowlist: INBOUND_HEADER_ALLOWLIST,
+    quotaWindows: claudeCodeQuotaWindows(readClaudeCodeUpstreamState(record.state).accounts[0]?.quotaSnapshot ?? null),
     instance,
   };
 };
