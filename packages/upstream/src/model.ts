@@ -3,7 +3,7 @@ import type { UpstreamChatModelConfig } from './model-config.ts';
 import type { ModelPrefixConfig } from './model-prefix.ts';
 import type { AliasSelection, AliasTarget, DecisionTarget, ModelKind, ModelEndpoints, ModelPricing, OpaqueBlobCompatibilityScope, PublicModelLimits, RerankTarget } from '@floway-dev/protocols/common';
 
-export const ALL_UPSTREAM_KINDS = ['copilot', 'custom', 'azure', 'vertex', 'chatgpt', 'claude-code', 'kimi-code', 'ollama'] as const;
+export const ALL_UPSTREAM_KINDS = ['copilot', 'custom', 'azure', 'vertex', 'chatgpt', 'claude-code', 'kimi-code', 'ollama', 'cluster'] as const;
 export type UpstreamKind = typeof ALL_UPSTREAM_KINDS[number];
 
 // `upstreams.kind` only enforces `length(kind) > 0` in SQLite, so valid
@@ -82,6 +82,11 @@ export interface UpstreamRecord {
   // upstream carries its own; the dashboard derives the whole badge from it.
   // Wire validation lives in the control-plane Zod schema.
   hue: number;
+  // Cluster membership for ordinary upstream rows belonging to a cluster.
+  // Both fields are null together for standalone top-level upstreams and
+  // cluster roots, and both non-null together for cluster members.
+  clusterId: string | null;
+  clusterWeight: number | null;
 }
 
 // Public identity + capability surface shared by `InternalModel` (the merged,

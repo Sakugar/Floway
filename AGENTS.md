@@ -72,6 +72,7 @@
 | Package | `packages/upstream-azure` | Integrates Azure OpenAI. |
 | Package | `packages/upstream-chatgpt` | Integrates ChatGPT subscriptions. |
 | Package | `packages/upstream-claude-code` | Integrates Claude Code subscriptions. |
+| Package | `packages/upstream-cluster` | Integrates load-balance upstream clusters. |
 | Package | `packages/upstream-copilot` | Integrates GitHub Copilot subscriptions. |
 | Package | `packages/upstream-custom` | Integrates OpenAI-compatible upstreams. |
 | Package | `packages/upstream-kimi-code` | Integrates Kimi Code subscriptions. |

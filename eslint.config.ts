@@ -79,6 +79,7 @@ const projectList = [
   './packages/upstream-azure/tsconfig.json',
   './packages/upstream-chatgpt/tsconfig.json',
   './packages/upstream-claude-code/tsconfig.json',
+  './packages/upstream-cluster/tsconfig.json',
   './packages/upstream-copilot/tsconfig.json',
   './packages/upstream-custom/tsconfig.json',
   './packages/upstream-kimi-code/tsconfig.json',

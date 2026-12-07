@@ -111,6 +111,8 @@ export const resolveUsagePricing = (
     return staticResolution(pricingForChatGPTModelKey(identity.modelKey), 'upstream:chatgpt');
   case 'claude-code':
     return staticResolution(pricingForClaudeCodeModelKey(identity.modelKey), 'upstream:claude-code');
+  case 'cluster':
+    return { status: 'unavailable', reason: `Cluster upstream ${upstream.id} delegates billing to its member upstreams` };
   default:
     kind satisfies never;
     throw new Error(`Unhandled upstream kind: ${kind as string}`);

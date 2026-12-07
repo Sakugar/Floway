@@ -31,6 +31,14 @@ export type OpenAIResponsesAction = 'generate' | 'compact';
 
 export type InboundHeaderMatcher = string | RegExp;
 
+// One quota allowance of an upstream's account. `remaining` is the unused
+// fraction (0..1); `resetsAt` is Unix ms when the window refills, or null for
+// undated allowances.
+export interface QuotaWindow {
+  readonly remaining: number;
+  readonly resetsAt: number | null;
+}
+
 export interface Upstream {
   upstreamId: string;
   kind: UpstreamKind;
@@ -39,6 +47,9 @@ export interface Upstream {
   // ASCII-case-insensitive names; regular expressions run against normalized
   // lowercase names. The gateway applies this at the candidate boundary.
   inboundHeaderAllowlist: readonly InboundHeaderMatcher[];
+  // The account's quota allowances as last observed, read by quota-weighted
+  // clusters when ordering eligible members.
+  readonly quotaWindows?: readonly QuotaWindow[] | undefined;
   instance: UpstreamInstance;
 }
 

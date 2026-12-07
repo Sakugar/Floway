@@ -48,6 +48,7 @@
     "@floway-dev/upstream-azure": "workspace:*",
     "@floway-dev/upstream-claude-code": "workspace:*",
     "@floway-dev/upstream-chatgpt": "workspace:*",
+    "@floway-dev/upstream-cluster": "workspace:*",
     "@floway-dev/upstream-copilot": "workspace:*",
     "@floway-dev/upstream-custom": "workspace:*",
     "@floway-dev/upstream-kimi-code": "workspace:*",

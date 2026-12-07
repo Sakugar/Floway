@@ -20,6 +20,7 @@ export interface ModelCandidate {
   readonly model: UpstreamModel;
   readonly fetcher: Fetcher;
   readonly rules?: AliasRules;
+  readonly cluster?: { readonly id: string; readonly name: string } | undefined;
 }
 
 // Per-protocol invocation shape passed to interceptors. Carries the
