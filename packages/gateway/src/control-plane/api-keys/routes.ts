@@ -7,7 +7,7 @@ import { CUSTOM_API_KEY_MAX_LENGTH, generateApiKeyToken, type KeySource } from '
 import { generateServerSecret } from '../../shared/server-secret.ts';
 import type { createKeyBody, rotateKeyBody, updateKeyBody } from '../schemas.ts';
 import { ownedKeyForUser } from '../shared/owned-key.ts';
-import { loadKnownUpstreamIds, pruneUnknownUpstreamIds, unknownUpstreamIdsError } from '../shared/upstream-ids.ts';
+import { clusterMemberUpstreamIdsError, loadTopLevelUpstreamIds, pruneUnknownUpstreamIds, unknownUpstreamIdsError } from '../shared/upstream-ids.ts';
 
 const GENERATED_KEY_RETRIES = 5;
 
@@ -21,14 +21,13 @@ type KeyWriteResult = { ok: true; key: ApiKey } | KeyWriteError;
 
 const keyWriteError = (status: KeyWriteError['status'], error: string): KeyWriteError => ({ ok: false, status, error });
 
-const apiKeyToJson = (key: ApiKey, knownUpstreamIds: ReadonlySet<string>) => ({
+const apiKeyToJson = (key: ApiKey, topLevelUpstreamIds: ReadonlySet<string>) => ({
   id: key.id,
   name: key.name,
   key: key.key,
   created_at: key.createdAt,
   last_used_at: key.lastUsedAt ?? null,
-  upstream_ids: pruneUnknownUpstreamIds(key.upstreamIds, knownUpstreamIds),
-  randomize_upstreams: key.randomizeUpstreams,
+  upstream_ids: pruneUnknownUpstreamIds(key.upstreamIds, topLevelUpstreamIds),
   dump_retention_seconds: key.dumpRetentionSeconds,
   responses_retention_seconds: key.openaiResponsesRetentionSeconds,
 });
@@ -101,16 +100,19 @@ const writeKeyForRequest = async (
 
 export const listKeys = async (c: AuthedContext) => {
   const userId = userFromContext(c).id;
-  const [keys, knownUpstreamIds] = await Promise.all([getRepo().apiKeys.listByUserId(userId), loadKnownUpstreamIds()]);
-  return c.json(keys.map(key => apiKeyToJson(key, knownUpstreamIds)));
+  const [keys, topLevelUpstreamIds] = await Promise.all([getRepo().apiKeys.listByUserId(userId), loadTopLevelUpstreamIds()]);
+  return c.json(keys.map(key => apiKeyToJson(key, topLevelUpstreamIds)));
 };
 
 export const createKey = async (c: CtxWithJson<typeof createKeyBody>) => {
   const userId = userFromContext(c).id;
   const body = c.req.valid('json');
 
-  const knownUpstreamIds = await loadKnownUpstreamIds();
-  const upstreamErr = unknownUpstreamIdsError(body.upstream_ids ?? null, knownUpstreamIds);
+  const metas = await getRepo().upstreams.listMeta();
+  const knownUpstreamIds = new Set(metas.map(meta => meta.id));
+  const topLevelUpstreamIds = new Set(metas.filter(meta => meta.clusterId === null).map(meta => meta.id));
+  const upstreamErr = unknownUpstreamIdsError(body.upstream_ids ?? null, knownUpstreamIds)
+    ?? clusterMemberUpstreamIdsError(body.upstream_ids ?? null, metas);
   if (upstreamErr) return c.json({ error: upstreamErr }, 400);
 
   const template = {
@@ -120,7 +122,6 @@ export const createKey = async (c: CtxWithJson<typeof createKeyBody>) => {
     serverSecret: generateServerSecret(),
     createdAt: new Date().toISOString(),
     upstreamIds: body.upstream_ids ?? null,
-    randomizeUpstreams: body.randomize_upstreams ?? false,
     deletedAt: null,
     dumpRetentionSeconds: body.dump_retention_seconds ?? null,
     openaiResponsesRetentionSeconds: body.responses_retention_seconds ?? 0,
@@ -128,7 +129,7 @@ export const createKey = async (c: CtxWithJson<typeof createKeyBody>) => {
 
   const result = await writeKeyForRequest(template, body);
   if (!result.ok) return c.json({ error: result.error }, result.status);
-  return c.json(apiKeyToJson(result.key, knownUpstreamIds), 201);
+  return c.json(apiKeyToJson(result.key, topLevelUpstreamIds), 201);
 };
 
 export const deleteKey = async (c: AuthedContext) => {
@@ -150,30 +151,32 @@ export const rotateKey = async (c: CtxWithJson<typeof rotateKeyBody>) => {
 
   const result = await writeKeyForRequest(owned, c.req.valid('json'));
   if (!result.ok) return c.json({ error: result.error }, result.status);
-  return c.json(apiKeyToJson(result.key, await loadKnownUpstreamIds()));
+  return c.json(apiKeyToJson(result.key, await loadTopLevelUpstreamIds()));
 };
 
 export const updateKey = async (c: CtxWithJson<typeof updateKeyBody>) => {
   const id = c.req.param('id')!;
   const body = c.req.valid('json');
 
-  if (body.name === undefined && body.upstream_ids === undefined && body.randomize_upstreams === undefined && body.dump_retention_seconds === undefined && body.responses_retention_seconds === undefined) {
-    return c.json({ error: 'Provide a new name, upstream selection, upstream order, dump retention, or Stateful OpenAI Responses retention to update.' }, 400);
+  if (body.name === undefined && body.upstream_ids === undefined && body.dump_retention_seconds === undefined && body.responses_retention_seconds === undefined) {
+    return c.json({ error: 'Provide a new name, upstream selection, dump retention, or Stateful OpenAI Responses retention to update.' }, 400);
   }
 
   const owned = await ownedKeyForUser(c, id);
   if (!owned) return c.json({ error: 'Key not found' }, 404);
 
-  const knownUpstreamIds = await loadKnownUpstreamIds();
+  const metas = await getRepo().upstreams.listMeta();
+  const knownUpstreamIds = new Set(metas.map(meta => meta.id));
+  const topLevelUpstreamIds = new Set(metas.filter(meta => meta.clusterId === null).map(meta => meta.id));
   if (body.upstream_ids !== undefined) {
-    const err = unknownUpstreamIdsError(body.upstream_ids, knownUpstreamIds);
+    const err = unknownUpstreamIdsError(body.upstream_ids, knownUpstreamIds)
+      ?? clusterMemberUpstreamIdsError(body.upstream_ids, metas);
     if (err) return c.json({ error: err }, 400);
   }
 
   const updated = await getRepo().apiKeys.update(id, {
     ...(body.name !== undefined ? { name: body.name } : {}),
     ...(body.upstream_ids !== undefined ? { upstreamIds: body.upstream_ids } : {}),
-    ...(body.randomize_upstreams !== undefined ? { randomizeUpstreams: body.randomize_upstreams } : {}),
     ...(body.dump_retention_seconds !== undefined ? { dumpRetentionSeconds: body.dump_retention_seconds } : {}),
     ...(body.responses_retention_seconds !== undefined ? { openaiResponsesRetentionSeconds: body.responses_retention_seconds } : {}),
   });
@@ -185,5 +188,5 @@ export const updateKey = async (c: CtxWithJson<typeof updateKeyBody>) => {
     if (next === null && previous !== null) await notifyDisabledBestEffort(id, 'updateKey retention disable');
   }
 
-  return c.json(apiKeyToJson(updated, knownUpstreamIds));
+  return c.json(apiKeyToJson(updated, topLevelUpstreamIds));
 };

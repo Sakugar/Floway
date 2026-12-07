@@ -4,6 +4,7 @@ import type { WebSearchConfig, WebSearchBackendName } from '../shared/web-search
 import type { AgentSetupRepository } from '@floway-dev/agent-setup';
 import type { AliasSelection, AliasTarget, AnnouncedMetadata, BillingMetric, DecimalString, ModelKind, PricingSelector, UserPreferences } from '@floway-dev/protocols/common';
 import type { PerformanceTelemetryContext, UpstreamModel, ModelPrefixConfig, UpstreamMetricIdentity, UpstreamModelConfig, UpstreamModelSource, UpstreamKind, UpstreamRecord } from '@floway-dev/upstream';
+import type { ClusterUpstreamConfig } from '@floway-dev/upstream-cluster';
 
 export interface UpstreamModelsCacheError {
   message: string;
@@ -24,6 +25,8 @@ export interface StoredUpstreamMeta {
   enabled: boolean;
   sortOrder: number;
   hue: number;
+  clusterId: string | null;
+  clusterWeight: number | null;
 }
 
 // Every control-plane edit, reorder, and successful models refresh advances
@@ -44,11 +47,9 @@ export interface ApiKey {
   serverSecret: string;
   createdAt: string;
   lastUsedAt?: string;
-  // null = do not narrow the user's Model.Use grants; an array limits them to
-  // these upstreams in this priority order.
+  // null = do not narrow the user's Model.Use grants; an array limits access to
+  // these top-level upstreams as an allow-list without affecting global routing order.
   upstreamIds: string[] | null;
-  // Shuffle the effective upstream order once per model resolution.
-  randomizeUpstreams: boolean;
   deletedAt: string | null;
   // null = dump capture disabled; positive integer = seconds of retention.
   dumpRetentionSeconds: number | null;
@@ -323,7 +324,7 @@ export interface ApiKeyRepo {
 
 export type ApiKeyUpdate = Partial<Pick<
   ApiKey,
-  'name' | 'key' | 'upstreamIds' | 'randomizeUpstreams' | 'dumpRetentionSeconds' | 'openaiResponsesRetentionSeconds'
+  'name' | 'key' | 'upstreamIds' | 'dumpRetentionSeconds' | 'openaiResponsesRetentionSeconds'
 >>;
 
 export interface UserPreferencesRepo {
@@ -529,6 +530,12 @@ export interface UpstreamRepo {
   saveState(id: string, mutate: (current: unknown, version: number) => unknown): Promise<void>;
   publishModelsRefresh(input: ModelsRefreshSuccessInput): Promise<number | null>;
   recordModelsRefreshFailure(input: ModelsRefreshFailureInput): Promise<boolean>;
+  moveIntoCluster(upstreamId: string, clusterId: string, weight?: number): Promise<StoredUpstreamRecord | null>;
+  moveOutOfCluster(upstreamId: string): Promise<StoredUpstreamRecord | null>;
+  updateMemberWeight(upstreamId: string, weight: number): Promise<StoredUpstreamRecord | null>;
+  reorderClusterMembers(clusterId: string, memberIds: readonly string[]): Promise<boolean>;
+  listMembersByClusterId(clusterId: string): Promise<StoredUpstreamRecord[]>;
+  deleteCluster(clusterId: string, memberAction?: 'release' | 'delete'): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'has_members' }>;
 }
 
 export interface ModelsRefreshSuccessInput {
@@ -545,11 +552,19 @@ export interface ModelsRefreshFailureInput {
   readonly error: { readonly message: string; readonly at: number };
 }
 
+export interface ResolvedClusterMeta {
+  readonly id: string;
+  readonly name: string;
+  readonly hue: number;
+  readonly config: ClusterUpstreamConfig;
+}
+
 export interface ResolvedUpstreamModelMatch {
   readonly matchedInputId: string;
   readonly matchedForm: 'unprefixed' | 'prefixed';
   readonly upstream: StoredUpstreamRecord;
   readonly model: UpstreamModel;
+  readonly cluster?: ResolvedClusterMeta | undefined;
 }
 
 export interface CatalogUpstreamRow {
@@ -558,12 +573,13 @@ export interface CatalogUpstreamRow {
   readonly name: string;
   readonly hue: number;
   readonly modelPrefix: ModelPrefixConfig | null;
+  readonly cluster?: { readonly id: string; readonly name: string; readonly hue: number } | undefined;
+  readonly clusterWeight: number | null;
 }
 
 export interface UpstreamCatalogFilter {
   readonly include?: readonly string[];
   readonly exclude?: readonly string[];
-  readonly preserveIncludeOrder?: boolean;
 }
 
 export interface UpstreamModelsRepo {

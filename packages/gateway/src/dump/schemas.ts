@@ -7,11 +7,17 @@ export const dumpErrorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('failed'), reason: z.string() }).strict(),
 ]);
 
+export const dumpClusterRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+}).strict();
+
 export const dumpUpstreamRefSchema = z.object({
   id: z.string(),
   name: z.string(),
   kind: z.enum(ALL_UPSTREAM_KINDS),
   hue: z.number(),
+  cluster: dumpClusterRefSchema.exactOptional(),
 }).strict();
 
 export const dumpMetadataSchema = z.object({
@@ -39,7 +45,9 @@ export const dumpMetadataSchema = z.object({
   targetApi: z.enum(['anthropicMessages', 'geminiGenerateContent', 'openaiResponses', 'openaiChatCompletions']).nullish(),
 }).strict();
 
-export const persistedDumpMetadataSchema = dumpMetadataSchema.omit({ upstream: true });
+export const persistedDumpMetadataSchema = dumpMetadataSchema
+  .omit({ upstream: true })
+  .extend({ cluster: dumpClusterRefSchema.nullish() });
 
 export const dumpHeadersSchema = z.array(z.tuple([z.string(), z.string()]));
 
@@ -71,9 +79,32 @@ const rawCaptureSchema = z.object({
   error: z.string().nullable(),
 }).strict();
 
+export const dumpRoutingCandidateSchema = z.object({
+  upstreamId: z.string(),
+  upstreamName: z.string(),
+  cluster: dumpClusterRefSchema.exactOptional(),
+  modelId: z.string(),
+}).strict();
+
+export const dumpRoutingAttemptSchema = z.object({
+  upstreamId: z.string(),
+  modelId: z.string(),
+  outcome: z.enum(['ok', 'status', 'transport', 'error']),
+  status: z.number().exactOptional(),
+  local: z.boolean(),
+  durationMs: z.number(),
+}).strict();
+
+export const dumpRoutingSchema = z.object({
+  candidates: z.array(dumpRoutingCandidateSchema),
+  attempts: z.array(dumpRoutingAttemptSchema),
+}).strict();
+
 export const dumpCaptureSchema = z.object({
   exchanges: z.array(z.object({
     upstreamId: z.string(),
+    upstreamName: z.string().exactOptional(),
+    cluster: dumpClusterRefSchema.exactOptional(),
     request: z.object({
       url: z.string(),
       method: z.string(),
@@ -84,6 +115,7 @@ export const dumpCaptureSchema = z.object({
     error: z.string().nullable(),
   }).strict()),
   response: rawCaptureSchema.exactOptional(),
+  routing: dumpRoutingSchema.exactOptional(),
 }).strict();
 
 export const dumpCaptureEnvelopeSchema = z.object({

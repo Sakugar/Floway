@@ -20,6 +20,9 @@ export const fetchSavedModels = async (c: AuthedContext<'/:id/list-models'>) => 
   const repo = getRepo();
   const record = await repo.upstreams.getById(id);
   if (record === null) return c.json({ error: 'Upstream not found' }, 404);
+  if (record.kind === 'cluster') {
+    return c.json({ error: 'Cluster upstreams do not have a model catalog; models are fetched per member' }, 400);
+  }
   const target = { upstreamId: record.id, version: record.version };
   const runtimeLocation = getRuntimeLocation(c.req.raw);
 

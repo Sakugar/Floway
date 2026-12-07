@@ -11,7 +11,11 @@ export const buildUpstreamCallOptions = (
   ctx: GatewayCtx,
   headers: Headers,
 ): UpstreamCallOptions => ({
-  fetcher: ctx.dump?.http.wrapFetcher(candidate.fetcher, candidate.upstream.upstreamId) ?? candidate.fetcher,
+  fetcher: ctx.dump?.http.wrapFetcher(
+    candidate.fetcher,
+    { id: candidate.upstream.upstreamId, name: candidate.upstream.name },
+    candidate.cluster,
+  ) ?? candidate.fetcher,
   repo: createUpstreamRuntimeRepo(getRepo()),
   waitUntil: ctx.backgroundScheduler,
   headers: filterInboundHeadersForUpstream(headers, candidate.upstream),

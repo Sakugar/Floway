@@ -38,6 +38,7 @@ import type { SqlBindValue, SqlDatabase, SqlPreparedStatement } from '@floway-de
 import type { ModelKind } from '@floway-dev/protocols/common';
 import type { AddressableForm, ModelPrefixConfig, UpstreamModel, UpstreamModelConfig, UpstreamModelSource, UpstreamRecord } from '@floway-dev/upstream';
 import { MODEL_PREFIX_MAX_LENGTH, normalizeModelPrefix, publicModelId, UpstreamGoneError } from '@floway-dev/upstream';
+import { parseClusterUpstreamConfig } from '@floway-dev/upstream-cluster';
 
 // Losing once is ordinary on a row this contended, losing four times in a row
 // is not — and the attempts run back-to-back with no delay, so they observe
@@ -146,6 +147,8 @@ interface UpstreamMetaRow {
   enabled: number;
   sort_order: number;
   hue: number;
+  cluster_id: string | null;
+  cluster_weight: number | null;
 }
 
 interface UpstreamRow extends UpstreamMetaRow {
@@ -168,7 +171,7 @@ interface UpstreamRow extends UpstreamMetaRow {
   models_cache_failure_count: number;
 }
 
-const UPSTREAM_META_COLUMNS = 'id, kind, name, enabled, sort_order, hue';
+const UPSTREAM_META_COLUMNS = 'id, kind, name, enabled, sort_order, hue, cluster_id, cluster_weight';
 const UPSTREAM_COLUMNS = [
   'id',
   'kind',
@@ -193,6 +196,8 @@ const UPSTREAM_COLUMNS = [
   'models_cache_error_at',
   'models_cache_failure_count',
   'hue',
+  'cluster_id',
+  'cluster_weight',
 ].join(', ');
 
 const UPSTREAM_COLUMNS_ALIASED = UPSTREAM_COLUMNS
@@ -200,16 +205,41 @@ const UPSTREAM_COLUMNS_ALIASED = UPSTREAM_COLUMNS
   .map(column => `u.${column}`)
   .join(', ');
 
-const toUpstreamMeta = (row: UpstreamMetaRow): StoredUpstreamMeta => ({
-  id: row.id,
-  kind: parseUpstreamKind(row.id, row.kind),
-  name: row.name,
-  enabled: row.enabled !== 0,
-  sortOrder: row.sort_order,
-  hue: parseUpstreamHue(row.id, row.hue),
-});
+const assertUpstreamClusterMembershipInvariant = (
+  id: string,
+  kind: string,
+  clusterId: string | null,
+  clusterWeight: number | null,
+): void => {
+  if ((clusterId === null) !== (clusterWeight === null)) {
+    throw new Error(`Upstream ${id} violates cluster membership invariant: cluster_id and cluster_weight must both be null or both non-null`);
+  }
+  if (clusterId !== null && kind === 'cluster') {
+    throw new Error(`Cluster upstream ${id} cannot belong to another cluster (${clusterId})`);
+  }
+  if (clusterWeight !== null && (!Number.isInteger(clusterWeight) || clusterWeight < 0)) {
+    throw new Error(`Upstream ${id} has invalid cluster_weight: ${clusterWeight}`);
+  }
+};
+
+const toUpstreamMeta = (row: UpstreamMetaRow): StoredUpstreamMeta => {
+  const kind = parseUpstreamKind(row.id, row.kind);
+  assertUpstreamClusterMembershipInvariant(row.id, kind, row.cluster_id, row.cluster_weight);
+  return {
+    id: row.id,
+    kind,
+    name: row.name,
+    enabled: row.enabled !== 0,
+    sortOrder: row.sort_order,
+    hue: parseUpstreamHue(row.id, row.hue),
+    clusterId: row.cluster_id,
+    clusterWeight: row.cluster_weight,
+  };
+};
 
 const toUpstreamRecord = (row: UpstreamRow): StoredUpstreamRecord => {
+  const kind = parseUpstreamKind(row.id, row.kind);
+  assertUpstreamClusterMembershipInvariant(row.id, kind, row.cluster_id, row.cluster_weight);
   const config = decodeUpstreamConfig(row.config_json, row.id);
   const state = row.state_json === null ? null : decodeUpstreamState(row.state_json, row.id);
   if (!Number.isSafeInteger(row.version) || row.version < 1) {
@@ -218,7 +248,7 @@ const toUpstreamRecord = (row: UpstreamRow): StoredUpstreamRecord => {
 
   return {
     id: row.id,
-    kind: parseUpstreamKind(row.id, row.kind),
+    kind,
     name: row.name,
     enabled: row.enabled !== 0,
     usageRefreshIntervalMinutes: row.usage_refresh_interval_minutes,
@@ -233,6 +263,8 @@ const toUpstreamRecord = (row: UpstreamRow): StoredUpstreamRecord => {
     proxyFallbackList: normalizeProxyFallbackList(decodeProxyFallbackList(row.proxy_fallback_list_json, row.id)),
     modelPrefix: parseModelPrefixColumns(row.id, row.model_prefix, row.model_prefix_addressable, row.model_prefix_listed),
     hue: parseUpstreamHue(row.id, row.hue),
+    clusterId: row.cluster_id,
+    clusterWeight: row.cluster_weight,
     modelsCache: parseModelsCacheState(row),
   };
 };
@@ -513,6 +545,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
         `SELECT id, version
          FROM upstreams
          WHERE enabled = 1
+           AND kind != 'cluster'
            AND (
              models_cache_revision IS NOT ?
              OR models_cache_fetched_at IS NULL
@@ -547,7 +580,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
     if (new Set(assignmentIds).size !== assignmentIds.length || assignmentIds.some(id => !expectedIds.includes(id))) return null;
     const { results } = await this.db.prepare(
       `WITH current_ids AS MATERIALIZED (
-         SELECT id FROM upstreams ORDER BY sort_order, created_at, id
+         SELECT id FROM upstreams WHERE cluster_id IS NULL ORDER BY sort_order, created_at, id
        ), valid_order AS MATERIALIZED (
          SELECT json_group_array(id) = ? AS valid FROM current_ids
        ), assignments AS MATERIALIZED (
@@ -560,7 +593,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
          sort_order = (SELECT sort_order FROM assignments WHERE assignments.id = upstreams.id),
          updated_at = ?,
          version = ?
-       WHERE id IN (SELECT id FROM assignments) AND (SELECT valid FROM valid_order)
+       WHERE id IN (SELECT id FROM assignments) AND cluster_id IS NULL AND (SELECT valid FROM valid_order)
        RETURNING ${UPSTREAM_META_COLUMNS}`,
     ).bind(JSON.stringify(expectedIds), JSON.stringify(assignments), new Date().toISOString(), nextRowVersion()).all<UpstreamMetaRow>();
     if (results.length !== assignments.length) return null;
@@ -573,6 +606,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
     input: UpstreamInsertInput,
   ): Promise<StoredUpstreamRecord | null> {
     const { upstream, manualModels, modelsWrite } = input;
+    assertUpstreamClusterMembershipInvariant(upstream.id, upstream.kind, upstream.clusterId, upstream.clusterWeight);
     const version = nextRowVersion();
     const prefix = encodeModelPrefixColumns(upstream.modelPrefix);
     const cacheAction = modelsWrite?.cacheAction ?? { kind: 'preserve' as const };
@@ -580,7 +614,10 @@ export class SqlUpstreamRepo implements UpstreamRepo {
     const fetchedAt = cacheAction.kind === 'set-fresh' ? cacheAction.fetchedAt : null;
 
     const sortOrderSql = mode === 'end'
-      ? '(SELECT coalesce(max(sort_order), -1) + 1 FROM upstreams)'
+      ? `CASE WHEN ? IS NULL
+           THEN (SELECT coalesce(max(sort_order), -1) + 1 FROM upstreams WHERE cluster_id IS NULL)
+           ELSE (SELECT coalesce(max(sort_order), -1) + 1 FROM upstreams WHERE cluster_id = ?)
+         END`
       : '?';
     const baseBinds: SqlBindValue[] = [
       upstream.id,
@@ -588,7 +625,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
       upstream.name,
       sqliteBoolean(upstream.enabled),
       upstream.usageRefreshIntervalMinutes,
-      ...(mode === 'explicit' ? [upstream.sortOrder] : []),
+      ...(mode === 'explicit' ? [upstream.sortOrder] : [upstream.clusterId, upstream.clusterId]),
       upstream.createdAt,
       upstream.updatedAt,
       version,
@@ -603,6 +640,8 @@ export class SqlUpstreamRepo implements UpstreamRepo {
       revision,
       fetchedAt,
       upstream.hue,
+      upstream.clusterId,
+      upstream.clusterWeight,
     ];
 
     const insertStmt = this.db
@@ -614,7 +653,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
            model_prefix, model_prefix_addressable, model_prefix_listed,
            models_cache_revision, models_cache_fetched_at,
            models_cache_error_message, models_cache_error_at, models_cache_failure_count,
-           hue
+           hue, cluster_id, cluster_weight
          ) VALUES (
            ?, ?, ?, ?, ?, ${sortOrderSql},
            ?, ?, ?,
@@ -622,7 +661,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
            ?, ?, ?,
            ?, ?,
            NULL, NULL, 0,
-           ?
+           ?, ?, ?
          ) ON CONFLICT (id) DO NOTHING`,
       )
       .bind(...baseBinds);
@@ -652,6 +691,7 @@ export class SqlUpstreamRepo implements UpstreamRepo {
     readonly modelsWrite?: UpstreamModelsWritePayload;
   }): Promise<StoredUpstreamRecord | null> {
     const { previous, upstream, manualModels, modelsWrite } = input;
+    assertUpstreamClusterMembershipInvariant(upstream.id, upstream.kind, upstream.clusterId, upstream.clusterWeight);
     const replaceState = input.replaceState ?? serializeStoredState(previous.state) !== serializeStoredState(upstream.state);
     const nextVersion = nextRowVersion(previous.version);
     const prefix = encodeModelPrefixColumns(upstream.modelPrefix);
@@ -678,7 +718,9 @@ export class SqlUpstreamRepo implements UpstreamRepo {
            model_prefix = ?,
            model_prefix_addressable = ?,
            model_prefix_listed = ?,
-           hue = ?${cachePatch.sql}
+           hue = ?,
+           cluster_id = ?,
+           cluster_weight = ?${cachePatch.sql}
          WHERE id = ?
            AND version = ?`,
       )
@@ -700,6 +742,8 @@ export class SqlUpstreamRepo implements UpstreamRepo {
         prefix.addressable,
         prefix.listed,
         upstream.hue,
+        upstream.clusterId,
+        upstream.clusterWeight,
         ...cachePatch.binds,
         upstream.id,
         previous.version,
@@ -784,6 +828,122 @@ export class SqlUpstreamRepo implements UpstreamRepo {
     }
     throw new Error(`Upstream ${id} state write lost ${UPSTREAM_STATE_WRITE_ATTEMPTS} consecutive races`);
   }
+
+  async moveIntoCluster(upstreamId: string, clusterId: string, weight = 100): Promise<StoredUpstreamRecord | null> {
+    if (!Number.isInteger(weight) || weight < 0) {
+      throw new Error(`Invalid cluster_weight: ${weight}`);
+    }
+    const row = await this.db
+      .prepare(
+        `UPDATE upstreams SET
+           cluster_id = ?,
+           cluster_weight = ?,
+           sort_order = (SELECT coalesce(max(sort_order), -1) + 1 FROM upstreams WHERE cluster_id = ?),
+           updated_at = ?,
+           version = ?
+         WHERE id = ?
+           AND kind != 'cluster'
+           AND cluster_id IS NULL
+           AND EXISTS (SELECT 1 FROM upstreams WHERE id = ? AND kind = 'cluster' AND cluster_id IS NULL)
+         RETURNING ${UPSTREAM_COLUMNS}`,
+      )
+      .bind(clusterId, weight, clusterId, new Date().toISOString(), nextRowVersion(), upstreamId, clusterId)
+      .first<UpstreamRow>();
+    return row ? toUpstreamRecord(row) : null;
+  }
+
+  async moveOutOfCluster(upstreamId: string): Promise<StoredUpstreamRecord | null> {
+    const row = await this.db
+      .prepare(
+        `UPDATE upstreams SET
+           cluster_id = NULL,
+           cluster_weight = NULL,
+           sort_order = (SELECT coalesce(max(sort_order), -1) + 1 FROM upstreams WHERE cluster_id IS NULL),
+           updated_at = ?,
+           version = ?
+         WHERE id = ?
+           AND cluster_id IS NOT NULL
+         RETURNING ${UPSTREAM_COLUMNS}`,
+      )
+      .bind(new Date().toISOString(), nextRowVersion(), upstreamId)
+      .first<UpstreamRow>();
+    return row ? toUpstreamRecord(row) : null;
+  }
+
+  async updateMemberWeight(upstreamId: string, weight: number): Promise<StoredUpstreamRecord | null> {
+    if (!Number.isInteger(weight) || weight < 0) {
+      throw new Error(`Invalid cluster_weight: ${weight}`);
+    }
+    const row = await this.db
+      .prepare(
+        `UPDATE upstreams SET
+           cluster_weight = ?,
+           updated_at = ?,
+           version = ?
+         WHERE id = ?
+           AND cluster_id IS NOT NULL
+         RETURNING ${UPSTREAM_COLUMNS}`,
+      )
+      .bind(weight, new Date().toISOString(), nextRowVersion(), upstreamId)
+      .first<UpstreamRow>();
+    return row ? toUpstreamRecord(row) : null;
+  }
+
+  async reorderClusterMembers(clusterId: string, memberIds: readonly string[]): Promise<boolean> {
+    if (new Set(memberIds).size !== memberIds.length) return false;
+    const current = await this.listMembersByClusterId(clusterId);
+    if (current.length !== memberIds.length) return false;
+    const currentSet = new Set(current.map(member => member.id));
+    if (memberIds.some(id => !currentSet.has(id))) return false;
+    if (memberIds.length === 0) return true;
+
+    const assignments = memberIds.map((id, sortOrder) => ({ id, sortOrder }));
+    const { results } = await this.db
+      .prepare(
+        `WITH assignments AS MATERIALIZED (
+           SELECT
+             CAST(json_extract(value, '$.id') AS TEXT) AS id,
+             CAST(json_extract(value, '$.sortOrder') AS INTEGER) AS sort_order
+           FROM json_each(?)
+         )
+         UPDATE upstreams SET
+           sort_order = (SELECT sort_order FROM assignments WHERE assignments.id = upstreams.id),
+           updated_at = ?,
+           version = ?
+         WHERE id IN (SELECT id FROM assignments)
+           AND cluster_id = ?
+         RETURNING id`,
+      )
+      .bind(JSON.stringify(assignments), new Date().toISOString(), nextRowVersion(), clusterId)
+      .all<{ id: string }>();
+    return results.length === assignments.length;
+  }
+
+  async listMembersByClusterId(clusterId: string): Promise<StoredUpstreamRecord[]> {
+    const { results } = await this.db
+      .prepare(`SELECT ${UPSTREAM_COLUMNS} FROM upstreams WHERE cluster_id = ? ORDER BY sort_order, created_at, id`)
+      .bind(clusterId)
+      .all<UpstreamRow>();
+    return results.map(toUpstreamRecord);
+  }
+
+  async deleteCluster(
+    clusterId: string,
+    memberAction?: 'release' | 'delete',
+  ): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'has_members' }> {
+    const cluster = await this.getById(clusterId);
+    if (cluster?.kind !== 'cluster') return { ok: false, error: 'not_found' };
+    const members = await this.listMembersByClusterId(clusterId);
+    if (members.length > 0 && memberAction === undefined) {
+      return { ok: false, error: 'has_members' };
+    }
+    for (const member of members) {
+      if (memberAction === 'release') await this.moveOutOfCluster(member.id);
+      else if (memberAction === 'delete') await this.delete(member.id);
+    }
+    await this.delete(clusterId);
+    return { ok: true };
+  }
 }
 
 interface PrefixLookupPair {
@@ -808,6 +968,13 @@ interface ResolvedRow extends UpstreamRow {
   form_order: number;
   matched_input_id: string;
   matched_model_json: string;
+  effective_sort_order: number;
+  effective_created_at: string;
+  effective_id: string;
+  parent_cluster_id: string | null;
+  parent_cluster_name: string | null;
+  parent_cluster_hue: number | null;
+  parent_cluster_config_json: string | null;
 }
 
 export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
@@ -831,10 +998,23 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
       : 'm.model_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))';
     binds.push(modelIds.length === 1 ? modelIds[0]! : JSON.stringify(modelIds));
 
+    // API key allow-lists match the effective top-level upstream (the cluster
+    // root for members, or the standalone upstream itself). Members cannot be
+    // addressed directly outside an enabled cluster.
+    const clusterActiveSql = "AND (u.cluster_id IS NULL OR (c.id IS NOT NULL AND c.kind = 'cluster' AND c.enabled = 1))";
     const upstreamFilterSql = hasUpstreamFilter
-      ? ' AND u.id IN (SELECT CAST(value AS TEXT) FROM json_each(?))'
+      ? ' AND coalesce(c.id, u.id) IN (SELECT CAST(value AS TEXT) FROM json_each(?))'
       : '';
     if (hasUpstreamFilter) binds.push(upstreamFilterJson!);
+
+    const clusterSelectSql = `
+        coalesce(c.sort_order, u.sort_order) AS effective_sort_order,
+        coalesce(c.created_at, u.created_at) AS effective_created_at,
+        coalesce(c.id, u.id) AS effective_id,
+        c.id AS parent_cluster_id,
+        c.name AS parent_cluster_name,
+        c.hue AS parent_cluster_hue,
+        c.config_json AS parent_cluster_config_json`;
 
     const unprefixedArm = `
       SELECT
@@ -842,17 +1022,20 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
         m.kind AS matched_kind,
         m.model_id AS matched_input_id,
         m.model_json AS matched_model_json,
+        ${clusterSelectSql},
         ${UPSTREAM_COLUMNS_ALIASED}
       FROM upstream_models m
       JOIN upstreams u ON u.id = m.upstream_id
+      LEFT JOIN upstreams c ON c.id = u.cluster_id
       WHERE ${unprefixedPredicate}
         AND m.disabled = 0
         AND u.enabled = 1
+        ${clusterActiveSql}
         AND (u.model_prefix IS NULL OR u.model_prefix_addressable IN ('unprefixed', 'both'))${upstreamFilterSql}`;
 
     let query: string;
     if (prefixPairs.length === 0) {
-      query = `${unprefixedArm} ORDER BY u.sort_order, u.created_at, u.id, m.kind`;
+      query = `${unprefixedArm} ORDER BY effective_sort_order, effective_created_at, effective_id, u.sort_order, u.created_at, u.id, m.kind`;
     } else {
       binds.push(JSON.stringify(prefixPairs));
       if (hasUpstreamFilter) binds.push(upstreamFilterJson!);
@@ -862,6 +1045,7 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
           m.kind AS matched_kind,
           p.input_id AS matched_input_id,
           m.model_json AS matched_model_json,
+          ${clusterSelectSql},
           ${UPSTREAM_COLUMNS_ALIASED}
         FROM (
           SELECT
@@ -875,11 +1059,13 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
          AND u.model_prefix = p.prefix
          AND u.enabled = 1
          AND u.model_prefix_addressable IN ('prefixed', 'both')
+        LEFT JOIN upstreams c ON c.id = u.cluster_id
         JOIN upstream_models m
           ON m.upstream_id = u.id
          AND m.model_id = p.rest
          AND m.disabled = 0
-        WHERE 1 = 1${upstreamFilterSql}`;
+        WHERE 1 = 1
+          ${clusterActiveSql}${upstreamFilterSql}`;
 
       query = `
         SELECT * FROM (
@@ -887,32 +1073,43 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
           UNION ALL
           ${prefixedArm}
         )
-        ORDER BY sort_order, created_at, id, matched_kind, form_order`;
+        ORDER BY effective_sort_order, effective_created_at, effective_id, sort_order, created_at, id, matched_kind, form_order`;
     }
 
     const { results } = await this.db.prepare(query).bind(...binds).all<ResolvedRow>();
 
     const upstreamsById = new Map<string, StoredUpstreamRecord>();
+    const clusterMetaById = new Map<string, ResolvedUpstreamModelMatch['cluster']>();
     const matches: ResolvedUpstreamModelMatch[] = results.map(row => {
       let upstream = upstreamsById.get(row.id);
       if (upstream === undefined) {
         upstream = toUpstreamRecord(row);
         upstreamsById.set(row.id, upstream);
       }
+      let cluster: ResolvedUpstreamModelMatch['cluster'];
+      if (row.parent_cluster_id !== null) {
+        cluster = clusterMetaById.get(row.parent_cluster_id);
+        if (cluster === undefined) {
+          cluster = {
+            id: row.parent_cluster_id,
+            name: row.parent_cluster_name!,
+            hue: parseUpstreamHue(row.parent_cluster_id, row.parent_cluster_hue!),
+            config: parseClusterUpstreamConfig(decodeUpstreamConfig(row.parent_cluster_config_json!, row.parent_cluster_id)),
+          };
+          clusterMetaById.set(row.parent_cluster_id, cluster);
+        }
+      }
       return {
         matchedInputId: row.matched_input_id,
         matchedForm: row.form_order === 0 ? 'unprefixed' : 'prefixed',
         upstream,
         model: decodeUpstreamModel(row.matched_model_json, row.id),
+        ...(cluster !== undefined ? { cluster } : {}),
       };
     });
 
-    if (input.upstreamIds !== null) {
-      const rank = new Map(input.upstreamIds.map((id, index) => [id, index] as const));
-      matches.sort((a, b) =>
-        (rank.get(a.upstream.id)! - rank.get(b.upstream.id)!)
-        || ((a.matchedForm === 'unprefixed' ? 0 : 1) - (b.matchedForm === 'unprefixed' ? 0 : 1)));
-    }
+    // Global upstream order is authoritative (D004): `input.upstreamIds` acts
+    // strictly as a membership filter and never reorders results.
     return matches;
   }
 
@@ -925,14 +1122,17 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
     if (include?.length === 0) {
       return { upstreams: [], modelsByUpstream: new Map() };
     }
-    const filterClauses: string[] = [];
+    const filterClauses: string[] = [
+      " AND u.kind != 'cluster'",
+      " AND (u.cluster_id IS NULL OR (c.id IS NOT NULL AND c.kind = 'cluster' AND c.enabled = 1))",
+    ];
     const filterBinds: SqlBindValue[] = [];
     if (include !== undefined) {
-      filterClauses.push(' AND u.id IN (SELECT CAST(value AS TEXT) FROM json_each(?))');
+      filterClauses.push(' AND coalesce(c.id, u.id) IN (SELECT CAST(value AS TEXT) FROM json_each(?))');
       filterBinds.push(JSON.stringify(include));
     }
     if (exclude !== undefined && exclude.length > 0) {
-      filterClauses.push(' AND u.id NOT IN (SELECT CAST(value AS TEXT) FROM json_each(?))');
+      filterClauses.push(' AND coalesce(c.id, u.id) NOT IN (SELECT CAST(value AS TEXT) FROM json_each(?))');
       filterBinds.push(JSON.stringify(exclude));
     }
     const filterSql = filterClauses.join('');
@@ -942,10 +1142,13 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
         .prepare(
           `SELECT
              u.id, u.kind, u.name, u.hue,
-             u.model_prefix, u.model_prefix_addressable, u.model_prefix_listed
+             u.model_prefix, u.model_prefix_addressable, u.model_prefix_listed,
+             u.cluster_weight,
+             c.id AS parent_cluster_id, c.name AS parent_cluster_name, c.hue AS parent_cluster_hue
            FROM upstreams u
+           LEFT JOIN upstreams c ON c.id = u.cluster_id
            WHERE u.enabled = 1${filterSql}
-           ORDER BY u.sort_order, u.created_at, u.id`,
+           ORDER BY coalesce(c.sort_order, u.sort_order), coalesce(c.created_at, u.created_at), coalesce(c.id, u.id), u.sort_order, u.created_at, u.id`,
         )
         .bind(...filterBinds)
         .all<{
@@ -956,12 +1159,17 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
         model_prefix: string | null;
         model_prefix_addressable: string | null;
         model_prefix_listed: string | null;
+        cluster_weight: number | null;
+        parent_cluster_id: string | null;
+        parent_cluster_name: string | null;
+        parent_cluster_hue: number | null;
       }>(),
       this.db
         .prepare(
           `SELECT m.upstream_id, m.model_json
            FROM upstream_models m
            JOIN upstreams u ON u.id = m.upstream_id
+           LEFT JOIN upstreams c ON c.id = u.cluster_id
            WHERE u.enabled = 1
              AND m.disabled = 0${filterSql}`,
         )
@@ -975,12 +1183,17 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
       name: row.name,
       hue: parseUpstreamHue(row.id, row.hue),
       modelPrefix: parseModelPrefixColumns(row.id, row.model_prefix, row.model_prefix_addressable, row.model_prefix_listed),
+      clusterWeight: row.cluster_weight,
+      ...(row.parent_cluster_id !== null
+        ? {
+            cluster: {
+              id: row.parent_cluster_id,
+              name: row.parent_cluster_name!,
+              hue: parseUpstreamHue(row.parent_cluster_id, row.parent_cluster_hue!),
+            },
+          }
+        : {}),
     }));
-
-    if (include !== undefined && filter?.preserveIncludeOrder === true) {
-      const rank = new Map(include.map((id, index) => [id, index] as const));
-      upstreams.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
-    }
 
     // Keep the SQL query free of an ORDER BY temp B-tree; only sort an
     // upstream's slice by `kind` in the rare case it has duplicate `model.id`s.
@@ -1017,35 +1230,44 @@ export class SqlUpstreamModelsRepo implements UpstreamModelsRepo {
     const { results } = await this.db
       .prepare(
         `SELECT DISTINCT
-           m.upstream_id,
+           coalesce(c.id, m.upstream_id) AS effective_upstream_id,
            m.model_id,
            u.model_prefix,
            u.model_prefix_addressable
          FROM upstream_models m
          JOIN upstreams u ON u.id = m.upstream_id
+         LEFT JOIN upstreams c ON c.id = u.cluster_id
          WHERE u.enabled = 1
            AND m.disabled = 0
-           AND u.id IN (SELECT CAST(value AS TEXT) FROM json_each(?))`,
+           AND (u.cluster_id IS NULL OR (c.id IS NOT NULL AND c.kind = 'cluster' AND c.enabled = 1))
+           AND coalesce(c.id, u.id) IN (SELECT CAST(value AS TEXT) FROM json_each(?))`,
       )
       .bind(JSON.stringify(uniqueIds))
       .all<{
-      upstream_id: string;
+      effective_upstream_id: string;
       model_id: string;
       model_prefix: string | null;
       model_prefix_addressable: string | null;
     }>();
 
     const out: { readonly upstreamId: string; readonly addressableId: string }[] = [];
+    const seenPairs = new Set<string>();
+    const push = (upstreamId: string, addressableId: string) => {
+      const key = `${upstreamId}\0${addressableId}`;
+      if (seenPairs.has(key)) return;
+      seenPairs.add(key);
+      out.push({ upstreamId, addressableId });
+    };
     for (const row of results) {
       if (row.model_prefix === null) {
-        out.push({ upstreamId: row.upstream_id, addressableId: row.model_id });
+        push(row.effective_upstream_id, row.model_id);
         continue;
       }
       if (row.model_prefix_addressable === 'unprefixed' || row.model_prefix_addressable === 'both') {
-        out.push({ upstreamId: row.upstream_id, addressableId: row.model_id });
+        push(row.effective_upstream_id, row.model_id);
       }
       if (row.model_prefix_addressable === 'prefixed' || row.model_prefix_addressable === 'both') {
-        out.push({ upstreamId: row.upstream_id, addressableId: `${row.model_prefix}${row.model_id}` });
+        push(row.effective_upstream_id, `${row.model_prefix}${row.model_id}`);
       }
     }
     return out;

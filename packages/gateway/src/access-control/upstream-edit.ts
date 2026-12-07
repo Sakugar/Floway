@@ -8,15 +8,25 @@ export interface UpstreamAccess {
   edit: UpstreamEditLevel;
 }
 
+// A cluster member's Upstream.Audit and Upstream.Edit resolve to its cluster's
+// level. `grants: 'own'` reads the upstream's own grants instead, which only
+// moving a member out needs: the member becomes a standalone upstream governed
+// by those grants again.
 export const resolveUpstreamAccesses = async (
   subject: User,
   upstreamIds: readonly string[],
+  grants: 'effective' | 'own' = 'effective',
 ): Promise<Map<string, UpstreamAccess>> => {
   if (subject.isAdmin) return new Map(upstreamIds.map(upstreamId => [upstreamId, { audit: true, edit: 'full' }]));
-  const allowed = await checkMany(subject, upstreamIds.flatMap(upstreamId => [
-    { target: { kind: 'upstream' as const, upstreamId }, requirement: { permission: 'Upstream.Audit' as const } },
-    { target: { kind: 'upstream' as const, upstreamId }, requirement: { permission: 'Upstream.Edit' as const, level: 'models' as const } },
-    { target: { kind: 'upstream' as const, upstreamId }, requirement: { permission: 'Upstream.Edit' as const, level: 'full' as const } },
+  let targetIds: readonly string[] = upstreamIds;
+  if (grants === 'effective' && upstreamIds.length > 0) {
+    const metaById = new Map((await getRepo().upstreams.getMetaByIds(upstreamIds)).map(u => [u.id, u]));
+    targetIds = upstreamIds.map(id => metaById.get(id)?.clusterId ?? id);
+  }
+  const allowed = await checkMany(subject, targetIds.flatMap(targetId => [
+    { target: { kind: 'upstream' as const, upstreamId: targetId }, requirement: { permission: 'Upstream.Audit' as const } },
+    { target: { kind: 'upstream' as const, upstreamId: targetId }, requirement: { permission: 'Upstream.Edit' as const, level: 'models' as const } },
+    { target: { kind: 'upstream' as const, upstreamId: targetId }, requirement: { permission: 'Upstream.Edit' as const, level: 'full' as const } },
   ]));
   return new Map(upstreamIds.map((upstreamId, index) => [upstreamId, {
     audit: allowed[index * 3]!,
@@ -31,8 +41,12 @@ export const canViewUpstreams = async (subject: User): Promise<boolean> => {
   return [...accesses.values()].some(access => access.audit || access.edit !== 'off');
 };
 
-export const resolveUpstreamEditLevel = async (subject: User, upstreamId: string): Promise<UpstreamEditLevel> =>
-  (await resolveUpstreamAccesses(subject, [upstreamId])).get(upstreamId)!.edit;
+export const resolveUpstreamEditLevel = async (
+  subject: User,
+  upstreamId: string,
+  grants: 'effective' | 'own' = 'effective',
+): Promise<UpstreamEditLevel> =>
+  (await resolveUpstreamAccesses(subject, [upstreamId], grants)).get(upstreamId)!.edit;
 
 export const fullUpstreamActionError = async (
   subject: User,

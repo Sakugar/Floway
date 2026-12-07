@@ -29,6 +29,11 @@ import type {
   ClaudeCodeUsageProbeSnapshotEntry,
 } from '@floway-dev/upstream-claude-code';
 import type {
+  ClusterStickinessConfig,
+  ClusterStickinessMode,
+  ClusterUpstreamConfig,
+} from '@floway-dev/upstream-cluster';
+import type {
   CopilotQuotaSnapshotEntry,
   CopilotSeatEntry as StoredCopilotSeatEntry,
   CopilotUpstreamConfig as StoredCopilotUpstreamConfig,
@@ -48,7 +53,7 @@ import type {
   VertexUpstreamState as StoredVertexUpstreamState,
 } from '@floway-dev/upstream-vertex';
 
-export type { ClaudeCodeQuotaWindow, ChatGPTQuotaSnapshot, ChatGPTQuotaSnapshotMap, ChatGPTRateLimitResetCredit, ChatGPTRateLimitResetCredits, CustomModelsFetch, ProxyFallbackEntry };
+export type { ClaudeCodeQuotaWindow, ChatGPTQuotaSnapshot, ChatGPTQuotaSnapshotMap, ChatGPTRateLimitResetCredit, ChatGPTRateLimitResetCredits, ClusterStickinessConfig, ClusterStickinessMode, ClusterUpstreamConfig, CustomModelsFetch, ProxyFallbackEntry };
 export type { UpstreamModelsFailureResponse } from '@floway-dev/upstream';
 
 type CustomConfigFields = Pick<
@@ -159,6 +164,8 @@ interface SerializedUpstreamRecordBase {
   proxy_fallback_list: ProxyFallbackEntry[];
   model_prefix: ModelPrefixConfig | null;
   hue: number;
+  cluster_id: string | null;
+  cluster_weight: number | null;
 }
 
 type RedactedCustomConfig = CustomConfigFields & { apiKeySet: boolean };
@@ -191,7 +198,8 @@ export type RedactedSerializedUpstreamRecord =
   | (SerializedUpstreamRecordBase & { kind: 'chatgpt'; config: StoredChatGPTUpstreamConfig; state: { accounts: RedactedChatGPTCredential[] } })
   | (SerializedUpstreamRecordBase & { kind: 'claude-code'; config: StoredClaudeCodeUpstreamConfig; state: { accounts: RedactedClaudeCodeCredential[] } })
   | (SerializedUpstreamRecordBase & { kind: 'kimi-code'; config: RedactedKimiCodeConfig; state: StoredKimiCodeUpstreamState | null })
-  | (SerializedUpstreamRecordBase & { kind: 'ollama'; config: RedactedOllamaConfig; manual_models: UpstreamModelConfig[]; state: StoredOllamaUpstreamState | null });
+  | (SerializedUpstreamRecordBase & { kind: 'ollama'; config: RedactedOllamaConfig; manual_models: UpstreamModelConfig[]; state: StoredOllamaUpstreamState | null })
+  | (SerializedUpstreamRecordBase & { kind: 'cluster'; config: ClusterUpstreamConfig; member_ids: string[]; state: null });
 
 export type FullSerializedUpstreamRecord =
   | (SerializedUpstreamRecordBase & { kind: 'custom'; config: StoredCustomUpstreamConfig; manual_models: UpstreamModelConfig[]; state: null })
@@ -201,7 +209,8 @@ export type FullSerializedUpstreamRecord =
   | (SerializedUpstreamRecordBase & { kind: 'chatgpt'; config: StoredChatGPTUpstreamConfig; state: StoredChatGPTUpstreamState })
   | (SerializedUpstreamRecordBase & { kind: 'claude-code'; config: StoredClaudeCodeUpstreamConfig; state: StoredClaudeCodeUpstreamState })
   | (SerializedUpstreamRecordBase & { kind: 'kimi-code'; config: StoredKimiCodeUpstreamConfig; state: StoredKimiCodeUpstreamState | null })
-  | (SerializedUpstreamRecordBase & { kind: 'ollama'; config: StoredOllamaUpstreamConfig; manual_models: UpstreamModelConfig[]; state: StoredOllamaUpstreamState | null });
+  | (SerializedUpstreamRecordBase & { kind: 'ollama'; config: StoredOllamaUpstreamConfig; manual_models: UpstreamModelConfig[]; state: StoredOllamaUpstreamState | null })
+  | (SerializedUpstreamRecordBase & { kind: 'cluster'; config: ClusterUpstreamConfig; member_ids: string[]; state: null });
 
 // A blueprint is an unsaved upstream, so it carries no hue: the dashboard
 // picks one distinct from the hues already in use and sends it on create.
@@ -215,7 +224,8 @@ export type BlueprintSerializedUpstreamRecord =
   | (BlueprintUpstreamRecordBase & { kind: 'chatgpt'; config: { accounts: ChatGPTAccountIdentity[] }; state: { accounts: ChatGPTAccountCredential[] } })
   | (BlueprintUpstreamRecordBase & { kind: 'claude-code'; config: { accounts: ClaudeCodeAccountIdentity[] }; state: { accounts: ClaudeCodeAccountCredential[] } })
   | (BlueprintUpstreamRecordBase & { kind: 'kimi-code'; config: StoredKimiCodeUpstreamConfig; state: null })
-  | (BlueprintUpstreamRecordBase & { kind: 'ollama'; config: StoredOllamaUpstreamConfig; manual_models: UpstreamModelConfig[]; state: null });
+  | (BlueprintUpstreamRecordBase & { kind: 'ollama'; config: StoredOllamaUpstreamConfig; manual_models: UpstreamModelConfig[]; state: null })
+  | (BlueprintUpstreamRecordBase & { kind: 'cluster'; config: ClusterUpstreamConfig; member_ids: string[]; state: null });
 
 export interface ModelsCacheStatus {
   fetchedAt: number | null;
@@ -245,7 +255,8 @@ export type UpstreamRecord =
   | (DashboardUpstreamRecordBase & { kind: 'chatgpt'; config: ChatGPTUpstreamConfig; state: ChatGPTUpstreamState; chatgpt_quota?: ChatGPTQuotaSnapshotMap | null })
   | (DashboardUpstreamRecordBase & { kind: 'claude-code'; config: ClaudeCodeUpstreamConfig; state: ClaudeCodeUpstreamState })
   | (DashboardUpstreamRecordBase & { kind: 'kimi-code'; config: KimiCodeUpstreamConfig; state: StoredKimiCodeUpstreamState | null })
-  | (DashboardUpstreamRecordBase & { kind: 'ollama'; config: OllamaUpstreamConfig; manual_models: UpstreamModelConfig[]; state: StoredOllamaUpstreamState | null });
+  | (DashboardUpstreamRecordBase & { kind: 'ollama'; config: OllamaUpstreamConfig; manual_models: UpstreamModelConfig[]; state: StoredOllamaUpstreamState | null })
+  | (DashboardUpstreamRecordBase & { kind: 'cluster'; config: ClusterUpstreamConfig; member_ids: string[]; state: null });
 
 export interface ListedUpstreamModel extends UpstreamModelConfig {
   upstreamModelId: string;

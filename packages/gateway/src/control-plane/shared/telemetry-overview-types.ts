@@ -24,6 +24,6 @@ export interface TelemetryOverviewSnapshot<Bucket> {
   scope: TelemetryOverviewScope;
   metadataVisibility: { complete: boolean; userIds: number[]; upstreamIds: string[] };
   users: TelemetryUserMetadata[];
-  upstreams: Array<{ id: string; name: string; hue: number }>;
+  upstreams: Array<{ id: string; name: string; hue: number; cluster: { id: string; name: string } | null }>;
   keys: TelemetryKeyMetadata[];
 }

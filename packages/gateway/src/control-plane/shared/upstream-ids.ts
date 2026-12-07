@@ -1,4 +1,5 @@
 import { getRepo } from '../../repo/index.ts';
+import type { StoredUpstreamMeta } from '../../repo/types.ts';
 
 type UpstreamIdsValue = string[] | null;
 
@@ -24,10 +25,25 @@ export const parseUpstreamIdsValue = (raw: unknown): ParseUpstreamIdsResult => {
 export const loadKnownUpstreamIds = async (): Promise<ReadonlySet<string>> =>
   new Set(await getRepo().upstreams.listIds());
 
+export const loadTopLevelUpstreamIds = async (): Promise<ReadonlySet<string>> =>
+  new Set((await getRepo().upstreams.listMeta()).filter(item => item.clusterId === null).map(item => item.id));
+
 export const unknownUpstreamIdsError = (ids: readonly string[] | null, known: ReadonlySet<string>): string | null => {
   if (ids === null) return null;
   const unknown = ids.filter(id => !known.has(id));
   return unknown.length ? `Unknown upstream(s): ${unknown.join(', ')}` : null;
+};
+
+export const clusterMemberUpstreamIdsError = (
+  ids: readonly string[] | null,
+  metas: readonly StoredUpstreamMeta[],
+): string | null => {
+  if (ids === null || ids.length === 0) return null;
+  const byId = new Map(metas.map(meta => [meta.id, meta]));
+  const members = ids.filter(id => byId.get(id)?.clusterId != null);
+  return members.length > 0
+    ? `Cluster member upstream(s) cannot be selected directly; select their cluster instead: ${members.join(', ')}`
+    : null;
 };
 
 // Stored key restrictions can retain deleted IDs, so responses project them

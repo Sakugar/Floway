@@ -27,7 +27,7 @@ import { type FullSerializedUpstreamRecord, upstreamRecordToFullJson } from '../
 import type { UpstreamRecord } from '@floway-dev/upstream';
 
 interface ExportPayload {
-  version: 27;
+  version: 28;
   exportedAt: string;
   data: {
     users: User[];
@@ -47,7 +47,9 @@ interface ExportPayload {
   };
 }
 
-const EXPORT_VERSION = 27;
+// Version 28 adds cluster membership columns (`cluster_id`, `cluster_weight`),
+// `kind: 'cluster'` upstreams, and drops per-key `randomizeUpstreams`.
+const EXPORT_VERSION = 28;
 
 const validateApiKeyIdentities = (records: readonly ApiKey[], existing: readonly ApiKey[], mode: 'merge' | 'replace'): string | null => {
   const ids = new Map<string, number>();
@@ -106,9 +108,48 @@ const validateProxyFallbackReferences = (
   return null;
 };
 
-const normalizeUpstreamOrder = (upstreams: readonly ImportedUpstream[]): ImportedUpstream[] => upstreams
-  .toSorted((left, right) => left.record.sortOrder - right.record.sortOrder || left.record.createdAt.localeCompare(right.record.createdAt) || left.record.id.localeCompare(right.record.id))
-  .map((entry, sortOrder) => ({ ...entry, record: { ...entry.record, sortOrder } }));
+const validateClusterReferences = (upstreams: readonly UpstreamRecord[]): string | null => {
+  const byId = new Map(upstreams.map(upstream => [upstream.id, upstream]));
+  for (const upstream of upstreams) {
+    if (upstream.clusterId === null) continue;
+    const parent = byId.get(upstream.clusterId);
+    if (parent?.kind !== 'cluster') {
+      return `upstream ${upstream.id} references unknown or non-cluster cluster_id ${upstream.clusterId}`;
+    }
+  }
+  return null;
+};
+
+const compareSortOrder = (left: ImportedUpstream, right: ImportedUpstream): number =>
+  left.record.sortOrder - right.record.sortOrder
+  || left.record.createdAt.localeCompare(right.record.createdAt)
+  || left.record.id.localeCompare(right.record.id);
+
+const normalizeUpstreamOrder = (upstreams: readonly ImportedUpstream[]): ImportedUpstream[] => {
+  const globalUpstreams = upstreams
+    .filter(entry => entry.record.clusterId === null)
+    .toSorted(compareSortOrder)
+    .map((entry, sortOrder) => ({ ...entry, record: { ...entry.record, sortOrder } }));
+
+  const byCluster = new Map<string, ImportedUpstream[]>();
+  for (const entry of upstreams) {
+    if (entry.record.clusterId !== null) {
+      const list = byCluster.get(entry.record.clusterId) ?? [];
+      list.push(entry);
+      byCluster.set(entry.record.clusterId, list);
+    }
+  }
+
+  const memberUpstreams: ImportedUpstream[] = [];
+  for (const list of byCluster.values()) {
+    const normalizedMembers = list
+      .toSorted(compareSortOrder)
+      .map((entry, sortOrder) => ({ ...entry, record: { ...entry.record, sortOrder } }));
+    memberUpstreams.push(...normalizedMembers);
+  }
+
+  return [...globalUpstreams, ...memberUpstreams];
+};
 
 export const exportData = async (c: CtxWithQuery<typeof exportQuery>) => {
   const repo = getRepo();
@@ -134,6 +175,14 @@ export const exportData = async (c: CtxWithQuery<typeof exportQuery>) => {
   const manualModelsByUpstream = await repo.upstreamModels.listManualModelsByUpstreams(
     upstreams.filter(u => supportsManualModels(u.kind)).map(u => u.id),
   );
+  const membersByClusterId = new Map<string, string[]>();
+  for (const item of upstreams) {
+    if (item.clusterId !== null) {
+      const list = membersByClusterId.get(item.clusterId) ?? [];
+      list.push(item.id);
+      membersByClusterId.set(item.clusterId, list);
+    }
+  }
 
   const payload: ExportPayload = {
     version: EXPORT_VERSION,
@@ -144,7 +193,11 @@ export const exportData = async (c: CtxWithQuery<typeof exportQuery>) => {
       groups: groups.map(group => ({ ...group, memberIds: memberships.get(group.id) ?? [] })),
       accessRecords: accessRecords.map(({ principal, scope, sortOrder, values }) => ({ principal, scope, sortOrder, values })),
       apiKeys,
-      upstreams: upstreams.map(upstream => upstreamRecordToFullJson(upstream, manualModelsByUpstream.get(upstream.id) ?? [])),
+      upstreams: upstreams.map(upstream => upstreamRecordToFullJson(
+        upstream,
+        manualModelsByUpstream.get(upstream.id) ?? [],
+        upstream.kind === 'cluster' ? (membersByClusterId.get(upstream.id) ?? []) : undefined,
+      )),
       proxies: proxies.map(proxy => ({ id: proxy.id, name: proxy.name, url: proxy.url, dial_timeout_seconds: proxy.dialTimeoutSeconds })),
       usage,
       searchUsage: webSearchUsage,
@@ -192,7 +245,10 @@ export const importData = async (c: CtxWithJson<typeof importBody>) => {
         .filter(upstream => !importedUpstreamIds.has(upstream.id))
         .map(record => ({ record }))
     : [];
-  const normalizedUpstreams = normalizeUpstreamOrder([...retainedUpstreams, ...upstreams]);
+  const combinedUpstreams = [...retainedUpstreams, ...upstreams];
+  const clusterRefError = validateClusterReferences(combinedUpstreams.map(entry => entry.record));
+  if (clusterRefError) return c.json({ error: `invalid upstreams: ${clusterRefError}` }, 400);
+  const normalizedUpstreams = normalizeUpstreamOrder(combinedUpstreams);
 
   if (mode === 'replace') {
     for (const key of preImportKeys) await notifyDisabledBestEffort(key.id, 'replace-mode import');

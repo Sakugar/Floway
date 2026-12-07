@@ -13,14 +13,18 @@ import type { z } from 'zod';
 
 import type {
   dumpCaptureSchema,
+  dumpClusterRefSchema,
   dumpErrorSchema,
   dumpMetadataSchema,
+  dumpRoutingSchema,
   dumpStreamEventSchema,
   dumpUpstreamRefSchema,
 } from './schemas.ts';
 
 export type DumpRecordId = string;
 export type DumpCapture = z.infer<typeof dumpCaptureSchema>;
+export type DumpClusterRef = z.infer<typeof dumpClusterRefSchema>;
+export type DumpRouting = z.infer<typeof dumpRoutingSchema>;
 
 export type DumpUpstreamRef = z.infer<typeof dumpUpstreamRefSchema>;
 

@@ -32,7 +32,7 @@ export const projectLocalManualCatalog = (record: UpstreamRecord, manualModels: 
 };
 
 export const upstreamRequiresNetworkForModels = (record: Pick<UpstreamRecord, 'kind' | 'config'>): boolean => {
-  if (hasLocalManualCatalog(record.kind)) return false;
+  if (record.kind === 'cluster' || hasLocalManualCatalog(record.kind)) return false;
   if (record.kind === 'custom') {
     const cfg = record.config as { modelsFetch?: { enabled?: boolean } } | null | undefined;
     return cfg?.modelsFetch?.enabled !== false;
@@ -180,6 +180,7 @@ const runSavedRefresh = async (input: {
   const repo = getRepo();
   const record = await repo.upstreams.getById(input.upstreamId);
   if (record === null || record.version !== input.version) return { kind: 'superseded' };
+  if (record.kind === 'cluster') return { kind: 'not-due' };
 
   const requiresNetwork = upstreamRequiresNetworkForModels(record);
   const now = Date.now();

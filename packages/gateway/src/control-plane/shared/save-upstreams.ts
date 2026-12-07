@@ -64,6 +64,7 @@ const planInsertModelsWrite = (
   readonly modelsWrite?: UpstreamModelsWritePayload;
   readonly needsBackgroundRefresh: boolean;
 } => {
+  if (next.kind === 'cluster') return { needsBackgroundRefresh: false };
   const effectiveManual = manualModels ?? [];
   if (!upstreamRequiresNetworkForModels(next)) {
     return {
@@ -94,6 +95,7 @@ const planReplaceModelsWrite = async (
   readonly modelsWrite?: UpstreamModelsWritePayload;
   readonly needsBackgroundRefresh: boolean;
 }> => {
+  if (next.kind === 'cluster') return { needsBackgroundRefresh: false };
   const repo = getRepo();
   const kindChanged = previous.kind !== next.kind;
   const configChanged = serializeStoredConfig(previous.config) !== serializeStoredConfig(next.config);

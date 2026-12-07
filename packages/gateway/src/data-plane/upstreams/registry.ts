@@ -2,6 +2,7 @@ import type { FlagDefaults, Upstream, UpstreamModule, UpstreamKind, UpstreamReco
 import { azureUpstreamModule } from '@floway-dev/upstream-azure';
 import { chatgptUpstreamModule } from '@floway-dev/upstream-chatgpt';
 import { claudeCodeUpstreamModule } from '@floway-dev/upstream-claude-code';
+import { clusterUpstreamModule } from '@floway-dev/upstream-cluster';
 import { copilotUpstreamModule } from '@floway-dev/upstream-copilot';
 import { customUpstreamModule } from '@floway-dev/upstream-custom';
 import { kimiCodeUpstreamModule } from '@floway-dev/upstream-kimi-code';
@@ -15,6 +16,7 @@ const upstreamsByKind: Record<UpstreamKind, UpstreamModule> = {
   vertex: vertexUpstreamModule,
   chatgpt: chatgptUpstreamModule,
   'claude-code': claudeCodeUpstreamModule,
+  cluster: clusterUpstreamModule,
   'kimi-code': kimiCodeUpstreamModule,
   ollama: ollamaUpstreamModule,
 };

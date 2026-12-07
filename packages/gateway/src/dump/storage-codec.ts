@@ -30,8 +30,9 @@ const encodeJson = <T>(value: T, context: string, schema: z.ZodType<T>): string 
 };
 
 export const encodePersistedDumpMetadata = (metadata: DumpMetadata, context: string): string => {
-  const { upstream: _upstream, ...persisted } = metadata;
-  return encodeJson(persisted, context, persistedDumpMetadataSchema);
+  const { upstream, ...persisted } = metadata;
+  const withCluster = upstream?.cluster !== undefined ? { ...persisted, cluster: upstream.cluster } : persisted;
+  return encodeJson(withCluster, context, persistedDumpMetadataSchema);
 };
 
 export const decodePersistedDumpMetadata = (text: string, context: string): PersistedDumpMetadata =>

@@ -99,18 +99,24 @@ const catalogFilterForModelUse = (
     }
     return {
       include: upstreamFilter.filter(id => plan.candidateUpstreamIds.has(id)),
-      preserveIncludeOrder: true,
     };
   }
   if (upstreamFilter !== null) {
     return {
       include: upstreamFilter.filter(id => !plan.deniedUpstreamIds.has(id)),
-      preserveIncludeOrder: true,
     };
   }
   if (plan.deniedUpstreamIds.size === 0) return null;
   return { exclude: [...plan.deniedUpstreamIds] };
 };
+
+// Within a cluster, the highest-weight member (tie-breaking by smallest id)
+// supplies metadata when multiple members surface the same public model id.
+const orderClusterMembersForCatalog = <T extends { readonly id: string; readonly clusterWeight: number | null }>(
+  members: readonly T[],
+): T[] => [...members].sort((left, right) => (
+  (right.clusterWeight ?? 100) - (left.clusterWeight ?? 100) || left.id.localeCompare(right.id)
+));
 
 const assembleAddressableEntries = (
   upstreams: readonly CatalogUpstreamRow[],
@@ -120,26 +126,47 @@ const assembleAddressableEntries = (
   const acc = createCatalogAccumulator();
   const listedIds = new Set<string>();
   const requirement = { permission: 'Model.Use' as const };
+  const allowedByClusterAndModel = new Map<string, boolean>();
 
-  for (const upstream of upstreams) {
-    const hasModelRules = auth?.plan.upstreamsWithModelRules.has(upstream.id) ?? false;
-    const meta = toUpstreamMeta(upstream);
+  // Expand contiguous cluster slices in weight-descending order while
+  // preserving global order across top-level upstreams and clusters.
+  const orderedUpstreams: CatalogUpstreamRow[] = [];
+  for (let i = 0; i < upstreams.length;) {
+    const current = upstreams[i]!;
+    if (current.cluster === undefined) {
+      orderedUpstreams.push(current);
+      i++;
+      continue;
+    }
+    const clusterId = current.cluster.id;
+    let end = i + 1;
+    while (end < upstreams.length && upstreams[end]!.cluster?.id === clusterId) end++;
+    orderedUpstreams.push(...orderClusterMembersForCatalog(upstreams.slice(i, end)));
+    i = end;
+  }
+
+  for (const upstream of orderedUpstreams) {
+    const effectiveId = upstream.cluster?.id ?? upstream.id;
+    const hasModelRules = auth?.plan.upstreamsWithModelRules.has(effectiveId) ?? false;
+    const meta: CatalogUpstreamMeta = upstream.cluster !== undefined
+      ? { id: upstream.cluster.id, kind: 'cluster', name: upstream.cluster.name, hue: upstream.cluster.hue }
+      : toUpstreamMeta(upstream);
     const cfg = upstream.modelPrefix;
     const forms = cfg === null ? (['unprefixed'] as const) : cfg.addressable;
-    const allowedPublicIds = hasModelRules ? new Map<string, boolean>() : null;
 
     for (const upstreamModel of modelsByUpstream.get(upstream.id) ?? []) {
       for (const form of forms) {
         const publicId = form === 'prefixed' ? `${cfg!.prefix}${upstreamModel.id}` : upstreamModel.id;
-        if (allowedPublicIds !== null) {
-          let allowed = allowedPublicIds.get(publicId);
+        if (hasModelRules) {
+          const authKey = `${effectiveId}\0${publicId}`;
+          let allowed = allowedByClusterAndModel.get(authKey);
           if (allowed === undefined) {
             allowed = auth!.resolver.satisfies(
-              { kind: 'upstreamModel', upstreamId: upstream.id, model: { kind: 'exact', value: publicId } },
+              { kind: 'upstreamModel', upstreamId: effectiveId, model: { kind: 'exact', value: publicId } },
               requirement,
               auth!.evaluation,
             );
-            allowedPublicIds.set(publicId, allowed);
+            allowedByClusterAndModel.set(authKey, allowed);
           }
           if (!allowed) continue;
         }
@@ -158,15 +185,34 @@ const assembleResolvedMatches = (
   if (matches.length === 0) return [];
   const acc = createCatalogAccumulator();
   const listedIds = new Set<string>();
-  for (const match of matches) {
+  const orderedMatches: ResolvedUpstreamModelMatch[] = [];
+  for (let i = 0; i < matches.length;) {
+    const current = matches[i]!;
+    if (current.cluster === undefined) {
+      orderedMatches.push(current);
+      i++;
+      continue;
+    }
+    const clusterId = current.cluster.id;
+    let end = i + 1;
+    while (end < matches.length && matches[end]!.cluster?.id === clusterId) end++;
+    orderedMatches.push(...matches.slice(i, end).toSorted((left, right) =>
+      (right.upstream.clusterWeight ?? 100) - (left.upstream.clusterWeight ?? 100)
+      || left.upstream.id.localeCompare(right.upstream.id)));
+    i = end;
+  }
+  for (const match of orderedMatches) {
     const publicId = match.matchedInputId;
     const cfg = match.upstream.modelPrefix;
     if (cfg === null || cfg.listed.includes(match.matchedForm)) {
       listedIds.add(publicId);
     }
+    const meta: CatalogUpstreamMeta = match.cluster !== undefined
+      ? { id: match.cluster.id, kind: 'cluster', name: match.cluster.name, hue: match.cluster.hue }
+      : toUpstreamMeta(match.upstream);
     mergeIntoCatalog(
       acc,
-      toUpstreamMeta(match.upstream),
+      meta,
       surfaceUpstreamModel(match.model, match.upstream.name, match.matchedForm, publicId),
       publicId,
     );
@@ -221,7 +267,6 @@ export const loadAddressableSurfaces = async (
     const [{ upstreams, modelsByUpstream }, { aliases, resolvedAliasTargets }] = await Promise.all([
       repo.upstreamModels.listCatalog({
         include: upstreamFilter!,
-        preserveIncludeOrder: true,
       }),
       aliasesPromise.then(async aliases => {
         const aliasTargetIds = collectVisibleAliasTargetIds(aliases);

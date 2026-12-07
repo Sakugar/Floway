@@ -2,9 +2,11 @@ import parseHttpDate from 'http-dates';
 
 import type { GatewayCtx } from './gateway-ctx.ts';
 import type { RawAttemptResult } from './raw-attempt-result.ts';
+import { RoutingTrace } from './routing-trace.ts';
 import { upstreamPerformanceContext } from './telemetry/attribution.ts';
 import { isUpstreamTransportError } from '../../dial/transport-error.ts';
 import { discardUpstreamResponse, isAbortError, type HttpHead, type ModelCandidate, type PerformanceOperation } from '@floway-dev/upstream';
+import { recordClusterMemberFailure, recordClusterMemberSuccess } from '@floway-dev/upstream-cluster';
 
 // HTTP in-flight streams are represented by a 2xx response head. Later
 // protocol errors in their body do not reopen candidate selection.
@@ -63,25 +65,53 @@ export const iterateCandidates = async <T extends IterableAttemptResult>(
   operation: PerformanceOperation,
   run: (candidate: ModelCandidate) => Promise<T>,
 ): Promise<T> => {
+  const trace = new RoutingTrace(candidates, ctx);
   let selected: T | undefined;
   let earliestRetryTime: number | null = null;
   let lastTransportError: Error | undefined;
+  let aborted = false;
   try {
     for (const candidate of candidates) {
       ctx.abortSignal?.throwIfAborted();
       ctx.attempt.timing.upstreamCallStartedAt = null;
       ctx.attempt.timing.firstOutputTokenAt = null;
       ctx.attempt.telemetry = upstreamPerformanceContext(ctx, candidate, operation);
+      const attemptStartedAt = performance.now();
       let result: T;
       try {
         result = await run(candidate);
       } catch (error) {
-        if (ctx.abortSignal?.aborted || isAbortError(error) || !isUpstreamTransportError(error)) throw error;
+        aborted = ctx.abortSignal?.aborted === true || isAbortError(error);
+        const dialed = ctx.attempt.timing.upstreamCallStartedAt !== null;
+        const transport = isUpstreamTransportError(error);
+        trace.record(candidate, transport ? 'transport' : 'error', undefined, attemptStartedAt, dialed);
+        if (candidate.cluster !== undefined && !aborted) {
+          recordClusterMemberFailure(candidate.cluster.id, candidate.upstream.upstreamId, candidate.model.id);
+        }
+        if (aborted || !transport) throw error;
         lastTransportError = error;
         continue;
       }
 
-      if (isAttemptSuccess(result)) return result;
+      const success = isAttemptSuccess(result);
+      const status = result.http?.status;
+      const dialed = ctx.attempt.timing.upstreamCallStartedAt !== null;
+      trace.record(candidate, success ? 'ok' : 'status', status, attemptStartedAt, dialed);
+
+      if (candidate.cluster !== undefined) {
+        if (success) {
+          recordClusterMemberSuccess(candidate.cluster.id, candidate.upstream.upstreamId, candidate.model.id);
+        } else if (status === 429 || (status !== undefined && status >= 500 && status < 600)) {
+          recordClusterMemberFailure(
+            candidate.cluster.id,
+            candidate.upstream.upstreamId,
+            candidate.model.id,
+            status === 429 ? retryTime(result) : null,
+          );
+        }
+      }
+
+      if (success) return result;
       lastTransportError = undefined;
       const time = retryTime(result);
       if (earliestRetryTime !== null && (time === null || time >= earliestRetryTime)) {
@@ -103,5 +133,8 @@ export const iterateCandidates = async <T extends IterableAttemptResult>(
     return terminal;
   } finally {
     discardFailure(ctx, selected);
+    if (!aborted && ctx.abortSignal?.aborted !== true) {
+      trace.finish();
+    }
   }
 };

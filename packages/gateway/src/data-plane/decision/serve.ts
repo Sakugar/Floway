@@ -77,7 +77,6 @@ export const decision = (sourceProtocol: DecisionProtocol) => async (c: Context)
     const { candidates, sawModel } = await enumerateModelCandidates({
       subject: ctx.user,
       upstreamIds: ctx.upstreamIds,
-      randomizeUpstreams: ctx.randomizeUpstreams,
       model,
       kind: 'decision',
       runtimeLocation: ctx.runtimeLocation,

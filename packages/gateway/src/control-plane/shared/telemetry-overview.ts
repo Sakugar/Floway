@@ -127,7 +127,7 @@ export const loadTelemetryOverviewIdentity = async (c: Context): Promise<Telemet
       requirement: { permission: 'User.Audit' as const },
     })),
     ...upstreams.map(upstream => ({
-      target: { kind: 'upstream' as const, upstreamId: upstream.id },
+      target: { kind: 'upstream' as const, upstreamId: upstream.clusterId ?? upstream.id },
       requirement: { permission: 'Upstream.Audit' as const },
     })),
   ];
@@ -143,14 +143,29 @@ export const loadTelemetryOverviewIdentity = async (c: Context): Promise<Telemet
   };
 };
 
+// Usage and performance rows key on the member that served them, so each
+// upstream names the cluster it belongs to; the dashboard labels a member
+// "Cluster › Member". The cluster's name is carried here because the cluster
+// itself need not be among the visible upstreams.
+export const clusterRefOf = (
+  upstream: { clusterId: string | null },
+  namesById: ReadonlyMap<string, string>,
+): { id: string; name: string } | null => {
+  if (upstream.clusterId === null) return null;
+  const name = namesById.get(upstream.clusterId);
+  if (name === undefined) throw new Error(`Upstream cluster ${upstream.clusterId} does not exist`);
+  return { id: upstream.clusterId, name };
+};
+
 export const telemetryUpstreamMetadata = (
   identity: TelemetryOverviewIdentity,
   revealedUpstreamIds: readonly string[],
 ) => {
   const visibleUpstreamIds = new Set([...identity.visibleUpstreams, ...revealedUpstreamIds]);
+  const namesById = new Map(identity.upstreams.map(upstream => [upstream.id, upstream.name]));
   return identity.upstreams
     .filter(upstream => visibleUpstreamIds.has(upstream.id))
-    .map(upstream => ({ id: upstream.id, name: upstream.name, hue: upstream.hue }))
+    .map(upstream => ({ id: upstream.id, name: upstream.name, hue: upstream.hue, cluster: clusterRefOf(upstream, namesById) }))
     .sort((left, right) => left.id.localeCompare(right.id));
 };
 

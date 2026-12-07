@@ -4,6 +4,7 @@ import { renderOpenAIResponsesFailure, type OpenAIResponsesServeFailure } from '
 import { hydrateOpenAIResponsesPayload } from './items/hydrate.ts';
 import type { OpenAIResponsesStatefulStore } from './items/store.ts';
 import { enumerateModelCandidates } from '../../upstreams/resolution.ts';
+import { extractResponsesSessionKey } from '../../upstreams/session-key.ts';
 import type { AffinityCandidateSelection } from '../shared/affinity/index.ts';
 import { selectAffinityCandidates } from '../shared/affinity/index.ts';
 import { noViableCandidateFailure, tryCatchChatServeFailure } from '../shared/errors.ts';
@@ -78,17 +79,18 @@ export type OpenAIResponsesServePlan =
 export const prepareOpenAIResponsesServePlan = async (args: {
   readonly payload: CanonicalOpenAIResponsesPayload;
   readonly ctx: ChatGatewayCtx;
+  readonly headers?: Headers;
 }): Promise<OpenAIResponsesServePlan> => {
-  const { payload, ctx } = args;
+  const { payload, ctx, headers } = args;
   const store = ctx.store;
   const prepared = await expandPreviousResponseId(payload, store);
   const { candidates, sawModel } = await enumerateModelCandidates({
     subject: ctx.user,
     upstreamIds: ctx.upstreamIds,
-    randomizeUpstreams: ctx.randomizeUpstreams,
     model: prepared.model,
     kind: 'chat',
     runtimeLocation: ctx.runtimeLocation,
+    sessionKey: extractResponsesSessionKey(prepared, headers),
   });
   const viable = candidates.filter(c => openaiResponsesTarget.canServe(c.model.endpoints));
   await store.loadInputItems(prepared.input, payload.input);

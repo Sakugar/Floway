@@ -3,6 +3,7 @@ import { anthropicMessagesAttempt, anthropicMessagesGenerateTarget, anthropicMes
 import { renderAnthropicMessagesFailure } from './errors.ts';
 import { iterateCandidates } from '../../shared/iterate-candidates.ts';
 import { enumerateModelCandidates } from '../../upstreams/resolution.ts';
+import { extractAnthropicMessagesSessionKey } from '../../upstreams/session-key.ts';
 import { selectAffinityCandidates } from '../shared/affinity/index.ts';
 import { noViableCandidateFailure } from '../shared/errors.ts';
 import type { ChatGatewayCtx } from '../shared/gateway-ctx.ts';
@@ -30,10 +31,10 @@ export const anthropicMessagesServe = {
     const { candidates: enumerated, sawModel } = await enumerateModelCandidates({
       subject: ctx.user,
       upstreamIds: ctx.upstreamIds,
-      randomizeUpstreams: ctx.randomizeUpstreams,
       model: payload.model,
       kind: 'chat',
       runtimeLocation: ctx.runtimeLocation,
+      sessionKey: extractAnthropicMessagesSessionKey(payload, headers),
     });
     const affinity = await analyzeAnthropicMessagesAffinity(payload, ctx.affinity.codec);
     const viable = enumerated.filter(c => anthropicMessagesGenerateTarget.canServe(c.model.endpoints));
@@ -68,10 +69,10 @@ export const anthropicMessagesServe = {
     const { candidates: enumerated, sawModel } = await enumerateModelCandidates({
       subject: ctx.user,
       upstreamIds: ctx.upstreamIds,
-      randomizeUpstreams: ctx.randomizeUpstreams,
       model: payload.model,
       kind: 'chat',
       runtimeLocation: ctx.runtimeLocation,
+      sessionKey: extractAnthropicMessagesSessionKey(payload, headers),
     });
     const affinity = await analyzeAnthropicMessagesAffinity(payload, ctx.affinity.codec);
     const viable = enumerated.filter(c => anthropicMessagesCountTokensTarget.canServe(c.model.endpoints));

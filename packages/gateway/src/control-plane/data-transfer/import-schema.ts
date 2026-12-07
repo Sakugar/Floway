@@ -24,6 +24,7 @@ import { ALL_UPSTREAM_KINDS, normalizeModelPrefix, normalizeUpstreamHue, normali
 import { assertAzureUpstreamRecord } from '@floway-dev/upstream-azure';
 import { assertChatGPTUpstreamRecord, assertChatGPTUpstreamState } from '@floway-dev/upstream-chatgpt';
 import { assertClaudeCodeUpstreamRecord, assertClaudeCodeUpstreamState } from '@floway-dev/upstream-claude-code';
+import { assertClusterUpstreamRecord } from '@floway-dev/upstream-cluster';
 import { parseCopilotUpstreamConfig } from '@floway-dev/upstream-copilot';
 import { assertCustomUpstreamRecord } from '@floway-dev/upstream-custom';
 import { assertKimiCodeUpstreamRecord } from '@floway-dev/upstream-kimi-code';
@@ -132,6 +133,7 @@ const normalizeUpstreamConfig = (record: UpstreamRecord): unknown => {
   case 'claude-code':
     assertClaudeCodeUpstreamRecord(record);
     return record.config;
+  case 'cluster': return assertClusterUpstreamRecord(record).config;
   case 'copilot': return parseCopilotUpstreamConfig(record.config, (field, expected) => new Error(`${field} must be ${expected}`));
   }
 };
@@ -169,6 +171,19 @@ const upstreamWireSchema = parsedBy((value): ImportedUpstream => {
     throw new Error('id must use a raw upstream id, not a legacy provider-prefixed identity');
   }
 
+  const clusterId = wire.cluster_id !== undefined && wire.cluster_id !== null
+    ? parseValue(nonEmptyStringSchema('cluster_id'), wire.cluster_id)
+    : null;
+  const clusterWeight = wire.cluster_weight !== undefined && wire.cluster_weight !== null
+    ? parseValue(z.number({ error: 'cluster_weight must be a nonnegative integer' }).int().nonnegative(), wire.cluster_weight)
+    : null;
+  if ((clusterId === null) !== (clusterWeight === null)) {
+    throw new Error('cluster_id and cluster_weight must both be set or both be null');
+  }
+  if (kind === 'cluster' && clusterId !== null) {
+    throw new Error('A cluster cannot be a member of another cluster');
+  }
+
   const manualModels = supportsManualModels(kind)
     ? validateManualModels(kind, wire.manual_models)
     : undefined;
@@ -187,6 +202,8 @@ const upstreamWireSchema = parsedBy((value): ImportedUpstream => {
     proxyFallbackList: parseValue(proxyFallbackListSchema, wire.proxy_fallback_list),
     modelPrefix: parseValue(parsedBy(normalizeModelPrefix).optional().default(null), wire.model_prefix),
     hue: parseValue(parsedBy(normalizeUpstreamHue), wire.hue),
+    clusterId,
+    clusterWeight,
     config: wire.config,
     state: normalizeUpstreamState(kind, wire.state),
   };
@@ -231,7 +248,6 @@ const openaiResponsesRetentionSchema = parsedBy((value): number => {
 const apiKeySchema = parsedBy((value): ApiKey => {
   const wire = parseRecord(value, 'record must be an object');
   const upstreamIds = parseValue(upstreamIdsSchema, wire.upstreamIds);
-  const randomizeUpstreams = parseValue(z.boolean({ error: 'randomizeUpstreams must be a boolean' }), wire.randomizeUpstreams);
   const userId = parseValue(positiveIntegerSchema('userId'), wire.userId);
   const deletedAt = parseValue(nullableStringSchema('deletedAt'), wire.deletedAt);
   const id = parseValue(nonEmptyStringSchema('id'), wire.id);
@@ -253,7 +269,6 @@ const apiKeySchema = parsedBy((value): ApiKey => {
     createdAt,
     ...lastUsedAt,
     upstreamIds,
-    randomizeUpstreams,
     deletedAt,
     dumpRetentionSeconds,
     openaiResponsesRetentionSeconds,

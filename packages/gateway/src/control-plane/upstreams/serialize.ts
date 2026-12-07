@@ -8,6 +8,7 @@ import type { FlagOverrides, ProxyFallbackEntry, UpstreamModelConfig, UpstreamKi
 import { assertAzureUpstreamRecord } from '@floway-dev/upstream-azure';
 import { assertChatGPTUpstreamRecord, assertChatGPTUpstreamState } from '@floway-dev/upstream-chatgpt';
 import { assertClaudeCodeUpstreamRecord, assertClaudeCodeUpstreamState } from '@floway-dev/upstream-claude-code';
+import { assertClusterUpstreamRecord } from '@floway-dev/upstream-cluster';
 import { assertCopilotUpstreamRecord, assertCopilotUpstreamState } from '@floway-dev/upstream-copilot';
 import { assertCustomUpstreamRecord } from '@floway-dev/upstream-custom';
 import { assertKimiCodeUpstreamRecord, readKimiCodeUpstreamState } from '@floway-dev/upstream-kimi-code';
@@ -35,6 +36,8 @@ const serializeBase = (upstream: UpstreamRecord) => ({
     : { id: entry.id, colos: [...entry.colos] }),
   model_prefix: upstream.modelPrefix === null ? null : clone(upstream.modelPrefix),
   hue: upstream.hue,
+  cluster_id: upstream.clusterId,
+  cluster_weight: upstream.clusterWeight,
 });
 
 const stateless = (upstream: UpstreamRecord): null => {
@@ -47,6 +50,7 @@ const stateless = (upstream: UpstreamRecord): null => {
 export const upstreamRecordToJson = (
   upstream: UpstreamRecord,
   manualModels: readonly UpstreamModelConfig[] = [],
+  memberIds?: readonly string[],
 ): RedactedSerializedUpstreamRecord => {
   const base = serializeBase(upstream);
   switch (upstream.kind) {
@@ -169,12 +173,23 @@ export const upstreamRecordToJson = (
       state: upstream.state === null ? null : readOllamaUpstreamState(upstream.state),
     };
   }
+  case 'cluster': {
+    const { config } = assertClusterUpstreamRecord(upstream);
+    return {
+      ...base,
+      kind: 'cluster',
+      config: clone(config),
+      member_ids: [...(memberIds ?? [])],
+      state: stateless(upstream),
+    };
+  }
   }
 };
 
 export const upstreamRecordToFullJson = (
   upstream: UpstreamRecord,
   manualModels: readonly UpstreamModelConfig[] = [],
+  memberIds?: readonly string[],
 ): FullSerializedUpstreamRecord => {
   const base = serializeBase(upstream);
   switch (upstream.kind) {
@@ -219,6 +234,10 @@ export const upstreamRecordToFullJson = (
     const record = assertOllamaUpstreamRecord(upstream);
     return { ...base, kind: 'ollama', config: clone(record.config), manual_models: clone([...manualModels]), state: upstream.state === null ? null : readOllamaUpstreamState(upstream.state) };
   }
+  case 'cluster': {
+    const record = assertClusterUpstreamRecord(upstream);
+    return { ...base, kind: 'cluster', config: clone(record.config), member_ids: [...(memberIds ?? [])], state: stateless(upstream) };
+  }
   }
 };
 
@@ -235,6 +254,8 @@ const blueprintBase = (kind: UpstreamKind) => ({
   disabled_public_model_ids: [] as string[],
   proxy_fallback_list: [] as ProxyFallbackEntry[],
   model_prefix: null,
+  cluster_id: null,
+  cluster_weight: null,
 });
 
 export const blueprintUpstreamRecord = (kind: UpstreamKind): BlueprintSerializedUpstreamRecord => {
@@ -262,5 +283,7 @@ export const blueprintUpstreamRecord = (kind: UpstreamKind): BlueprintSerialized
     return { ...base, kind, config: { region: 'china', apiKey: '' }, state: null };
   case 'ollama':
     return { ...base, kind, config: { baseUrl: '', apiKey: '', cloudUsage: false }, manual_models: [], state: null };
+  case 'cluster':
+    return { ...base, kind, config: { stickiness: { mode: 'session' }, quotaWeighting: false }, member_ids: [], state: null };
   }
 };

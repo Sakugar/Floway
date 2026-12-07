@@ -20,7 +20,7 @@ interface OpenAIResponsesServeArgs {
 export const openaiResponsesServe = {
   generate: async (args: OpenAIResponsesServeArgs): Promise<ExecuteResult<ProtocolFrame<OpenAIResponsesStreamEventEx>>> => {
     const { payload, ctx, headers } = args;
-    const plan = await prepareOpenAIResponsesServePlan({ payload, ctx });
+    const plan = await prepareOpenAIResponsesServePlan({ payload, ctx, headers });
     if (plan.kind === 'failure') return plan.result;
     // Iterate the affinity-selected candidates: success (SSE stream opened) is the
     // final answer; per-candidate failures fall through so a transient
@@ -61,7 +61,7 @@ export const openaiResponsesServe = {
     // 'generate', and appends the summarization request after the ordinary
     // prompt prefix. A textless response warns and retries through the legacy
     // system-prompt shape before the result is re-tagged as compact.
-    const plan = await prepareOpenAIResponsesServePlan({ payload, ctx });
+    const plan = await prepareOpenAIResponsesServePlan({ payload, ctx, headers });
     if (plan.kind === 'failure') return plan.result;
     const result = await iterateCandidates(
       plan.candidates,

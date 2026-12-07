@@ -15,7 +15,7 @@ import { backgroundSchedulerFromContext } from '../../runtime/background.ts';
 import { getRuntimeLocation } from '../../runtime/runtime-info.ts';
 import { shortId } from '../../shared/short-id.ts';
 import { supportsManualModels } from '../../upstreams/models-refresh.ts';
-import type { createUpstreamBody, reorderUpstreamsBody, updateUpstreamBody, upstreamOptionsQuery } from '../schemas.ts';
+import type { createUpstreamBody, moveIntoClusterBody, reorderClusterMembersBody, reorderUpstreamsBody, updateUpstreamBody, upstreamOptionsQuery } from '../schemas.ts';
 import { isRecord } from '../shared/field-validators.ts';
 import { type ManualModelsUpstreamKind, validateManualModels } from '../shared/manual-models.ts';
 import { appendUpstream, saveUpstream } from '../shared/save-upstreams.ts';
@@ -31,6 +31,7 @@ import {
 import { assertAzureUpstreamRecord } from '@floway-dev/upstream-azure';
 import { type ChatGPTQuotaSnapshotMap, type ChatGPTUpstreamConfig, assertChatGPTUpstreamRecord, assertChatGPTUpstreamState, getChatGPTQuota, patchChatGPTIdentityMetadata } from '@floway-dev/upstream-chatgpt';
 import { assertClaudeCodeUpstreamRecord, readClaudeCodeUpstreamState } from '@floway-dev/upstream-claude-code';
+import { assertClusterUpstreamRecord, listClusterMemberCooldowns } from '@floway-dev/upstream-cluster';
 import { parseCopilotUpstreamConfig, readCopilotUpstreamState } from '@floway-dev/upstream-copilot';
 import { assertCustomUpstreamRecord } from '@floway-dev/upstream-custom';
 import { assertKimiCodeUpstreamRecord, kimiCodeStateSurvivesConfigChange, type KimiCodeUpstreamConfig } from '@floway-dev/upstream-kimi-code';
@@ -68,11 +69,17 @@ const serializeForResponse = async (
   manualModels: readonly UpstreamModelConfig[],
   modelCount: number | null,
   knownProxyIds: ReadonlySet<string>,
-  baseSerialize: (r: UpstreamRecord, models?: readonly UpstreamModelConfig[]) => SerializedUpstreamRecord = upstreamRecordToJson,
+  baseSerialize: (r: UpstreamRecord, models?: readonly UpstreamModelConfig[], memberIds?: readonly string[]) => SerializedUpstreamRecord = upstreamRecordToJson,
   includeQuota = true,
+  memberIds?: readonly string[],
 ): Promise<UpstreamWithCacheResponse> => {
   const chatgptQuota = includeQuota ? await chatgptQuotaForResponse(record) : {};
-  const serialized = baseSerialize(record, manualModels);
+  let resolvedMemberIds = memberIds;
+  if (record.kind === 'cluster' && resolvedMemberIds === undefined) {
+    const members = await getRepo().upstreams.listMembersByClusterId(record.id);
+    resolvedMemberIds = members.map(member => member.id);
+  }
+  const serialized = baseSerialize(record, manualModels, resolvedMemberIds);
   return {
     ...serialized,
     proxy_fallback_list: pruneDeletedProxyEntries(serialized.proxy_fallback_list, knownProxyIds),
@@ -81,7 +88,7 @@ const serializeForResponse = async (
   };
 };
 
-const serializerForAccess = (access: UpstreamAccess): (record: UpstreamRecord, models?: readonly UpstreamModelConfig[]) => SerializedUpstreamRecord =>
+const serializerForAccess = (access: UpstreamAccess): (record: UpstreamRecord, models?: readonly UpstreamModelConfig[], memberIds?: readonly string[]) => SerializedUpstreamRecord =>
   access.edit === 'full' ? upstreamRecordToFullJson : upstreamRecordToJson;
 
 const serializeForAccess = async (
@@ -90,6 +97,7 @@ const serializeForAccess = async (
   modelCount: number | null,
   knownProxyIds: ReadonlySet<string>,
   access: UpstreamAccess,
+  memberIds?: readonly string[],
 ): Promise<UpstreamWithCacheResponse> => await serializeForResponse(
   record,
   manualModels,
@@ -97,12 +105,13 @@ const serializeForAccess = async (
   knownProxyIds,
   serializerForAccess(access),
   access.audit || access.edit === 'full',
+  memberIds,
 );
 
 const modelUseForUpstreams = async (
   c: AuthedContext,
   subject: ReturnType<typeof userFromContext>,
-  items: readonly Pick<StoredUpstreamMeta, 'id'>[],
+  items: readonly Pick<StoredUpstreamMeta, 'id' | 'clusterId'>[],
 ): Promise<boolean[] | null> => {
   if (subject.isAdmin) return null;
   if (items.length === 0) return [];
@@ -110,8 +119,9 @@ const modelUseForUpstreams = async (
   const resolver = await loadSubjectAccessResolver(subject);
   const evaluation = { targetGroups: new Set<number>(), subjectUserId: subject.id };
   const requirement = { permission: 'Model.Use' as const };
-  const grants = items.map(item => resolver.satisfies(
-    { kind: 'upstream', upstreamId: item.id },
+  const effectiveIds = items.map(item => item.clusterId ?? item.id);
+  const grants = effectiveIds.map(effectiveId => resolver.satisfies(
+    { kind: 'upstream', upstreamId: effectiveId },
     requirement,
     evaluation,
   ));
@@ -120,12 +130,10 @@ const modelUseForUpstreams = async (
   const plan = resolver.planModelUse(evaluation);
   const effectiveScope = effectiveUpstreamIdsFromContext(c);
   const scopeSet = effectiveScope === null ? null : new Set(effectiveScope);
-  const pendingIds = items
-    .filter((item, index) =>
-      !grants[index]
-      && plan.upstreamsWithModelGrants.has(item.id)
-      && (scopeSet === null || scopeSet.has(item.id)))
-    .map(item => item.id);
+  const pendingIds = [...new Set(effectiveIds.filter((effectiveId, index) =>
+    !grants[index]
+    && plan.upstreamsWithModelGrants.has(effectiveId)
+    && (scopeSet === null || scopeSet.has(effectiveId))))];
   if (pendingIds.length === 0) return grants;
 
   const addressable = await getRepo().upstreamModels.listAddressableIdsForUpstreams(pendingIds);
@@ -143,7 +151,7 @@ const modelUseForUpstreams = async (
       if (covered.size === pendingIds.length) break;
     }
   }
-  return items.map((item, index) => grants[index]! || covered.has(item.id));
+  return effectiveIds.map((effectiveId, index) => grants[index]! || covered.has(effectiveId));
 };
 
 type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -174,6 +182,7 @@ const normalizeConfig = (record: UpstreamRecord): ValidationResult<unknown> => {
       assertClaudeCodeUpstreamRecord(record);
       return { ok: true, value: record.config };
     }
+    if (record.kind === 'cluster') return { ok: true, value: assertClusterUpstreamRecord(record).config };
     return {
       ok: true,
       value: parseCopilotUpstreamConfig(
@@ -236,9 +245,22 @@ export const listUpstreams = async (c: AuthedContext) => {
     .map(item => item.id);
   const manualModelsByUpstream = await repo.upstreamModels.listManualModelsByUpstreams(visibleManualUpstreamIds);
 
+  const membersByClusterId = new Map<string, string[]>();
+  for (const item of items) {
+    if (item.clusterId !== null) {
+      const list = membersByClusterId.get(item.clusterId) ?? [];
+      list.push(item.id);
+      membersByClusterId.set(item.clusterId, list);
+    }
+  }
+
   const reorderGroups = new Map<string, string | null>();
   let reorderGroup: string | null = null;
   for (const item of items) {
+    if (item.clusterId !== null) {
+      reorderGroups.set(item.id, null);
+      continue;
+    }
     const full = accesses.get(item.id)!.edit === 'full';
     if (full && reorderGroup === null) reorderGroup = item.id;
     if (!full) reorderGroup = null;
@@ -249,7 +271,8 @@ export const listUpstreams = async (c: AuthedContext) => {
     if (!access.audit && access.edit === 'off') return [];
     const manualModels = manualModelsByUpstream.get(record.id) ?? [];
     const modelCount = counts.get(record.id) ?? null;
-    return [serializeForResponse(record, manualModels, modelCount, knownProxyIds, upstreamRecordToJson)
+    const memberIds = record.kind === 'cluster' ? (membersByClusterId.get(record.id) ?? []) : undefined;
+    return [serializeForResponse(record, manualModels, modelCount, knownProxyIds, upstreamRecordToJson, true, memberIds)
       .then(serialized => ({ ...serialized, editLevel: access.edit, audit: access.audit, modelUse: modelUse === null || modelUse[index]!, reorderGroup: reorderGroups.get(record.id)! }))];
   })));
 };
@@ -261,23 +284,29 @@ export const reorderUpstreams = async (c: CtxWithJson<typeof reorderUpstreamsBod
   const { expectedIds, ids } = c.req.valid('json');
   const repo = getRepo();
   const items = await repo.upstreams.listMeta();
-  const accesses = await resolveUpstreamAccesses(userFromContext(c), items.map(item => item.id));
-  const anchor = items.findIndex(item => item.id === expectedIds[0]);
-  if (anchor < 0 || accesses.get(items[anchor]!.id)?.edit !== 'full') {
+  const itemsById = new Map(items.map(item => [item.id, item]));
+  if (expectedIds.some(id => itemsById.get(id)?.clusterId != null) || ids.some(id => itemsById.get(id)?.clusterId != null)) {
+    return c.json({ error: 'Cluster members cannot be reordered globally. Use cluster member reorder.' }, 400);
+  }
+
+  const globalItems = items.filter(item => item.clusterId === null);
+  const accesses = await resolveUpstreamAccesses(userFromContext(c), globalItems.map(item => item.id));
+  const anchor = globalItems.findIndex(item => item.id === expectedIds[0]);
+  if (anchor < 0 || accesses.get(globalItems[anchor]!.id)?.edit !== 'full') {
     return c.json({ error: 'Upstreams changed or cross a Full-access boundary. Refresh before reordering.' }, 409);
   }
 
   let start = anchor;
-  while (start > 0 && accesses.get(items[start - 1]!.id)?.edit === 'full') start -= 1;
+  while (start > 0 && accesses.get(globalItems[start - 1]!.id)?.edit === 'full') start -= 1;
   let end = anchor + 1;
-  while (end < items.length && accesses.get(items[end]!.id)?.edit === 'full') end += 1;
-  const segment = items.slice(start, end);
+  while (end < globalItems.length && accesses.get(globalItems[end]!.id)?.edit === 'full') end += 1;
+  const segment = globalItems.slice(start, end);
   if (!sameIds(segment.map(item => item.id), expectedIds)) {
     return c.json({ error: 'Upstreams changed or cross a Full-access boundary. Refresh before reordering.' }, 409);
   }
 
   const assignments = ids.map((id, index) => ({ id, sortOrder: segment[index]!.sortOrder }));
-  const reordered = await repo.upstreams.reorder(items.map(item => item.id), assignments);
+  const reordered = await repo.upstreams.reorder(globalItems.map(item => item.id), assignments);
   return reordered === null
     ? c.json({ error: 'Upstreams changed or cross a Full-access boundary. Refresh before reordering.' }, 409)
     : c.json({ ok: true });
@@ -289,17 +318,20 @@ export const listUpstreamOptions = async (c: CtxWithQuery<typeof upstreamOptions
   const subject = userFromContext(c);
   const view = c.req.valid('query').view ?? 'key';
   if (view === 'all' && !subject.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
-  let visibleIds = new Set(items.map(item => item.id));
+  let visibleIds = view === 'audit'
+    ? new Set(items.map(item => item.id))
+    : new Set(items.filter(item => item.clusterId === null).map(item => item.id));
   if (!subject.isAdmin && view === 'audit') {
     const allowed = await checkMany(subject, items.map(item => ({
-      target: { kind: 'upstream' as const, upstreamId: item.id },
+      target: { kind: 'upstream' as const, upstreamId: item.clusterId ?? item.id },
       requirement: { permission: 'Upstream.Audit' as const },
     })));
     visibleIds = new Set(items.filter((_item, index) => allowed[index]).map(item => item.id));
   } else if (!subject.isAdmin && view === 'key') {
-    const modelUse = await modelUseForUpstreams(c, subject, items);
+    const topLevel = items.filter(item => item.clusterId === null);
+    const modelUse = await modelUseForUpstreams(c, subject, topLevel);
     if (modelUse === null) throw new Error('Non-admin Model.Use resolution returned an admin projection');
-    visibleIds = new Set(items.filter((_item, index) => modelUse[index]).map(item => item.id));
+    visibleIds = new Set(topLevel.filter((_item, index) => modelUse[index]).map(item => item.id));
   }
   const visible = items
     .filter(item => visibleIds.has(item.id))
@@ -343,12 +375,31 @@ export const getUpstream = async (c: AuthedContext<'/:id'>) => {
     supportsManualModels(record.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
     modelUseForUpstreams(c, subject, [record]).then(values => values?.[0] ?? true),
   ]);
-  const cachedModels = modelUse ? await loadCachedModelsForDashboard(record) : null;
+  const cachedModels = modelUse && record.kind !== 'cluster' ? await loadCachedModelsForDashboard(record) : null;
   return c.json({
     ...await serializeForAccess(record, manualModels, counts.get(id) ?? null, knownProxyIds, access),
     cachedModels,
     editLevel: access.edit,
     audit: access.audit,
+  });
+};
+
+export const getClusterMemberCooldowns = async (c: AuthedContext<'/:id/members/cooldown'>) => {
+  const id = c.req.param('id');
+  const access = (await resolveUpstreamAccesses(userFromContext(c), [id])).get(id)!;
+  if (!access.audit && access.edit === 'off') return c.json({ error: 'upstream not found' }, 404);
+  const repo = getRepo();
+  const record = await repo.upstreams.getById(id);
+  if (!record) return c.json({ error: 'upstream not found' }, 404);
+  if (record.kind !== 'cluster') return c.json({ error: 'upstream is not a cluster' }, 400);
+
+  const members = await repo.upstreams.listMembersByClusterId(id);
+  return c.json({
+    scope: 'serving-process' as const,
+    members: members.map(member => ({
+      memberId: member.id,
+      models: listClusterMemberCooldowns(id, member.id),
+    })),
   });
 };
 
@@ -358,6 +409,42 @@ const hasManualModelsField = <T extends { kind: UpstreamKind }>(
 
 export const createUpstream = async (c: CtxWithJson<typeof createUpstreamBody>) => {
   const body = c.req.valid('json');
+  const subject = userFromContext(c);
+
+  if (body.kind === 'cluster') {
+    if (body.flag_overrides !== undefined && Object.keys(body.flag_overrides).length > 0) {
+      return c.json({ error: 'Cluster upstream cannot configure flagOverrides; flags are configured per member' }, 400);
+    }
+    if (body.disabled_public_model_ids !== undefined && body.disabled_public_model_ids.length > 0) {
+      return c.json({ error: 'Cluster upstream cannot configure disabledPublicModelIds; disabled models are configured per member' }, 400);
+    }
+    if (body.model_prefix !== undefined && body.model_prefix !== null) {
+      return c.json({ error: 'Cluster upstream cannot configure modelPrefix; model prefix is configured per member' }, 400);
+    }
+    if (body.proxy_fallback_list !== undefined && body.proxy_fallback_list.length > 0) {
+      return c.json({ error: 'Cluster upstream cannot configure proxyFallbackList; proxies are configured per member' }, 400);
+    }
+    if (body.cluster_id !== undefined) {
+      return c.json({ error: 'Cannot create a cluster inside another cluster' }, 400);
+    }
+  }
+
+  let clusterId: string | null = null;
+  let clusterWeight: number | null = null;
+  if (body.cluster_id !== undefined) {
+    const targetCluster = await getRepo().upstreams.getById(body.cluster_id);
+    if (targetCluster?.kind !== 'cluster') {
+      return c.json({ error: 'Target cluster not found' }, 400);
+    }
+    const clusterEdit = await resolveUpstreamEditLevel(subject, body.cluster_id);
+    if (clusterEdit !== 'full') {
+      return c.json({ error: 'Permission denied for target cluster' }, 403);
+    }
+    clusterId = body.cluster_id;
+    clusterWeight = body.cluster_weight ?? 100;
+  } else if (body.cluster_weight !== undefined) {
+    return c.json({ error: 'cluster_weight can only be set when cluster_id is provided' }, 400);
+  }
 
   const proxyFallbackList = normalizeProxyFallbackList(body.proxy_fallback_list ?? []);
   const knownProxyIds = await loadKnownProxyIds();
@@ -391,6 +478,8 @@ export const createUpstream = async (c: CtxWithJson<typeof createUpstreamBody>) 
     proxyFallbackList,
     modelPrefix,
     hue: body.hue,
+    clusterId,
+    clusterWeight,
     config: body.config,
     state: stateFromBody,
   };
@@ -461,6 +550,21 @@ export const updateUpstream = async (c: CtxWithJson<typeof updateUpstreamBody, '
     return c.json({ error: `Use POST ${endpoint} to update ${existing.kind} credentials` }, 400);
   }
 
+  if (existing.kind === 'cluster') {
+    if (body.flag_overrides !== undefined && Object.keys(body.flag_overrides).length > 0) {
+      return c.json({ error: 'Cluster upstream cannot configure flagOverrides; flags are configured per member' }, 400);
+    }
+    if (body.disabled_public_model_ids !== undefined && body.disabled_public_model_ids.length > 0) {
+      return c.json({ error: 'Cluster upstream cannot configure disabledPublicModelIds; disabled models are configured per member' }, 400);
+    }
+    if (body.model_prefix !== undefined && body.model_prefix !== null) {
+      return c.json({ error: 'Cluster upstream cannot configure modelPrefix; model prefix is configured per member' }, 400);
+    }
+    if (body.proxy_fallback_list !== undefined && body.proxy_fallback_list.length > 0) {
+      return c.json({ error: 'Cluster upstream cannot configure proxyFallbackList; proxies are configured per member' }, 400);
+    }
+  }
+
   const [knownProxyIds, existingManualModels] = await Promise.all([
     loadKnownProxyIds(),
     supportsManualModels(existing.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
@@ -482,6 +586,8 @@ export const updateUpstream = async (c: CtxWithJson<typeof updateUpstreamBody, '
     proxyFallbackList: existing.proxyFallbackList,
     modelPrefix: existing.modelPrefix,
     hue: existing.hue,
+    clusterId: existing.clusterId,
+    clusterWeight: existing.clusterWeight,
   };
   if (body.name !== undefined) next = { ...next, name: body.name };
   if (body.enabled !== undefined) next = { ...next, enabled: body.enabled };
@@ -500,6 +606,12 @@ export const updateUpstream = async (c: CtxWithJson<typeof updateUpstreamBody, '
     next = { ...next, modelPrefix: result.value };
   }
   if (body.hue !== undefined) next = { ...next, hue: body.hue };
+  if (body.cluster_weight !== undefined) {
+    if (existing.clusterId === null) {
+      return c.json({ error: 'cluster_weight can only be set on a cluster member' }, 400);
+    }
+    next = { ...next, clusterWeight: body.cluster_weight };
+  }
 
   let nextManualModels: UpstreamModelConfig[] | undefined;
   if (body.manual_models !== undefined && supportsManualModels(existing.kind)) {
@@ -549,8 +661,123 @@ export const updateUpstream = async (c: CtxWithJson<typeof updateUpstreamBody, '
 
 export const deleteUpstream = async (c: AuthedContext<'/:id'>) => {
   const id = c.req.param('id');
+  const subject = userFromContext(c);
+  const editLevel = await resolveUpstreamEditLevel(subject, id);
+  if (editLevel !== 'full') return c.json({ error: 'Upstream not found' }, 404);
   const repo = getRepo();
+  const existing = await repo.upstreams.getById(id);
+  if (!existing) return c.json({ error: 'Upstream not found' }, 404);
+
+  if (existing.kind === 'cluster') {
+    const membersQuery = c.req.query('members');
+    if (membersQuery !== 'release' && membersQuery !== 'delete' && membersQuery !== undefined) {
+      return c.json({ error: 'Invalid members query parameter; must be "release" or "delete"' }, 400);
+    }
+    const members = await repo.upstreams.listMembersByClusterId(id);
+    if (members.length > 0 && membersQuery === undefined) {
+      return c.json({ error: 'Cluster has members. Provide ?members=release or ?members=delete.' }, 409);
+    }
+    const result = await repo.upstreams.deleteCluster(id, membersQuery);
+    if (!result.ok) {
+      if (result.error === 'has_members') {
+        return c.json({ error: 'Cluster has members. Provide ?members=release or ?members=delete.' }, 409);
+      }
+      return c.json({ error: 'Upstream not found' }, 404);
+    }
+    return c.json({ ok: true });
+  }
+
   const deleted = await repo.upstreams.delete(id);
   if (!deleted) return c.json({ error: 'Upstream not found' }, 404);
+  return c.json({ ok: true });
+};
+
+export const moveIntoCluster = async (c: CtxWithJson<typeof moveIntoClusterBody, '/:id/cluster'>) => {
+  const id = c.req.param('id');
+  const { cluster_id, weight = 100 } = c.req.valid('json');
+  const subject = userFromContext(c);
+
+  const [upstreamEdit, clusterEdit] = await Promise.all([
+    resolveUpstreamEditLevel(subject, id),
+    resolveUpstreamEditLevel(subject, cluster_id),
+  ]);
+  if (upstreamEdit !== 'full' || clusterEdit !== 'full') {
+    return c.json({ error: 'Permission denied: full edit required on both upstream and cluster' }, 403);
+  }
+
+  const repo = getRepo();
+  const [existingUpstream, targetCluster] = await Promise.all([
+    repo.upstreams.getById(id),
+    repo.upstreams.getById(cluster_id),
+  ]);
+  if (!existingUpstream) return c.json({ error: 'Upstream not found' }, 404);
+  if (targetCluster?.kind !== 'cluster') return c.json({ error: 'Target cluster not found' }, 400);
+  if (existingUpstream.kind === 'cluster') return c.json({ error: 'Cannot move a cluster into another cluster' }, 400);
+  if (existingUpstream.clusterId !== null) return c.json({ error: 'Upstream is already a member of a cluster' }, 400);
+
+  const updated = await repo.upstreams.moveIntoCluster(id, cluster_id, weight);
+  if (!updated) {
+    return c.json({ error: 'Failed to move upstream into cluster (concurrent modification or invalid state)' }, 409);
+  }
+  const [knownProxyIds, manualModels, counts] = await Promise.all([
+    loadKnownProxyIds(),
+    supportsManualModels(updated.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
+    repo.upstreamModels.countListedByUpstream([id]),
+  ]);
+  return c.json(await serializeForResponse(updated, manualModels, counts.get(id) ?? null, knownProxyIds));
+};
+
+export const moveOutOfCluster = async (c: AuthedContext<'/:id/cluster'>) => {
+  const id = c.req.param('id');
+  const subject = userFromContext(c);
+  const repo = getRepo();
+  const existing = await repo.upstreams.getById(id);
+  const clusterId = existing?.clusterId ?? null;
+  if (clusterId === null) return c.json({ error: 'Cluster member not found' }, 404);
+
+  const [memberEdit, clusterEdit] = await Promise.all([
+    resolveUpstreamEditLevel(subject, id, 'own'),
+    resolveUpstreamEditLevel(subject, clusterId),
+  ]);
+  if (memberEdit !== 'full' || clusterEdit !== 'full') {
+    return c.json({ error: 'Permission denied: full edit required on both upstream and cluster' }, 403);
+  }
+
+  const updated = await repo.upstreams.moveOutOfCluster(id);
+  if (!updated) return c.json({ error: 'Upstream not found or not in cluster' }, 404);
+  const [knownProxyIds, manualModels, counts] = await Promise.all([
+    loadKnownProxyIds(),
+    supportsManualModels(updated.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
+    repo.upstreamModels.countListedByUpstream([id]),
+  ]);
+  return c.json(await serializeForResponse(updated, manualModels, counts.get(id) ?? null, knownProxyIds));
+};
+
+export const reorderClusterMembers = async (c: CtxWithJson<typeof reorderClusterMembersBody, '/:id/members/order'>) => {
+  const id = c.req.param('id');
+  const subject = userFromContext(c);
+  const editLevel = await resolveUpstreamEditLevel(subject, id);
+  if (editLevel !== 'full') return c.json({ error: 'Upstream not found' }, 404);
+
+  const repo = getRepo();
+  const cluster = await repo.upstreams.getById(id);
+  if (cluster?.kind !== 'cluster') return c.json({ error: 'Cluster not found' }, 404);
+
+  const members = await repo.upstreams.listMembersByClusterId(id);
+  const existingIds = members.map(member => member.id);
+  const { ids } = c.req.valid('json');
+
+  if (
+    ids.length !== existingIds.length
+    || new Set(ids).size !== ids.length
+    || !ids.every(memberId => existingIds.includes(memberId))
+  ) {
+    return c.json({ error: 'ids must contain all cluster member IDs exactly once' }, 400);
+  }
+
+  const success = await repo.upstreams.reorderClusterMembers(id, ids);
+  if (!success) {
+    return c.json({ error: 'Cluster members changed concurrently' }, 409);
+  }
   return c.json({ ok: true });
 };

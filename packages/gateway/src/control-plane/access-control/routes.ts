@@ -22,6 +22,22 @@ const principalError = async (input: AccessRecordInput): Promise<string | null> 
   return exists ? null : `Unknown ${input.principal.kind} principal ${input.principal.id}`;
 };
 
+// A cluster member's Model.Use, Upstream.Audit and Upstream.Edit all resolve
+// through its cluster, so a rule scoped to a member would never apply. Refuse
+// it rather than store an inert rule.
+const clusterMemberScopeError = async (input: AccessRecordInput): Promise<string | null> => {
+  const { scope } = input;
+  if (scope.kind !== 'upstream' && scope.kind !== 'upstreamModel') return null;
+  const metas = await getRepo().upstreams.getMetaByIds([scope.upstreamId]);
+  const upstream = metas[0];
+  return upstream?.clusterId == null
+    ? null
+    : `Upstream ${scope.upstreamId} is a member of cluster ${upstream.clusterId}; grant access on the cluster instead`;
+};
+
+const recordInputError = async (input: AccessRecordInput): Promise<string | null> =>
+  await principalError(input) ?? await clusterMemberScopeError(input);
+
 const loadPermissionSnapshot = async (c: AuthedContext): Promise<{
   context: PermissionAuditContext;
   visibleRecords: AccessRecord[];
@@ -81,6 +97,9 @@ const permissionUpstreamOptions = async (visibleRecords: readonly AccessRecord[]
     enabled: item.enabled,
     hue: item.hue,
     cachedModelCount: counts.get(item.id) ?? null,
+    // Members stay listed so existing rules on them still render by name;
+    // the scope picker offers top-level upstreams only.
+    cluster_id: item.clusterId,
   }));
 };
 
@@ -100,7 +119,7 @@ export const getPermissionsData = async (c: AuthedContext) => {
 
 export const createAccessRecord = async (c: CtxWithJson<typeof accessRecordBody>) => {
   const input = c.req.valid('json');
-  const error = await principalError(input);
+  const error = await recordInputError(input);
   if (error) return c.json({ error }, 400);
   try {
     return c.json(await getRepo().accessRecords.save(input), 201);
@@ -114,7 +133,7 @@ export const updateAccessRecord = async (c: CtxWithJson<typeof accessRecordBody>
   const id = parseRecordId(c.req.param('id')!);
   if (id === null) return c.json({ error: 'invalid access record id' }, 400);
   const input = c.req.valid('json');
-  const error = await principalError(input);
+  const error = await recordInputError(input);
   if (error) return c.json({ error }, 400);
   try {
     const record = await getRepo().accessRecords.replace(id, input);

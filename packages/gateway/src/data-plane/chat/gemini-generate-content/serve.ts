@@ -33,7 +33,6 @@ export const geminiGenerateContentServe = {
     const { candidates: enumerated, sawModel } = await enumerateModelCandidates({
       subject: ctx.user,
       upstreamIds: ctx.upstreamIds,
-      randomizeUpstreams: ctx.randomizeUpstreams,
       model,
       kind: 'chat',
       runtimeLocation: ctx.runtimeLocation,
@@ -65,7 +64,6 @@ export const geminiGenerateContentServe = {
     const { candidates: enumerated, sawModel } = await enumerateModelCandidates({
       subject: ctx.user,
       upstreamIds: ctx.upstreamIds,
-      randomizeUpstreams: ctx.randomizeUpstreams,
       model,
       kind: 'chat',
       runtimeLocation: ctx.runtimeLocation,

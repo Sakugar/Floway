@@ -9,8 +9,10 @@ import type { Context } from 'hono';
 import { HttpCapture } from './http-capture.ts';
 import { getDumpBroker, getDumpStore } from './registry.ts';
 import type {
+  DumpClusterRef,
   DumpErrorMeta,
   DumpMetadata,
+  DumpRouting,
   DumpStreamEvent,
   DumpUpstreamRef,
   DumpWriteRecord,
@@ -93,11 +95,17 @@ const headerPairs = (headers: Headers): Array<[string, string]> => {
   return pairs;
 };
 
-const resolveUpstreamRef = async (id: string | null): Promise<DumpUpstreamRef | null> => {
+const resolveUpstreamRef = async (id: string | null, cluster: DumpClusterRef | null): Promise<DumpUpstreamRef | null> => {
   if (!id) return null;
   const upstream = await getRepo().upstreams.getById(id);
   if (!upstream) return null;
-  return { id: upstream.id, name: upstream.name, kind: upstream.kind, hue: upstream.hue };
+  return {
+    id: upstream.id,
+    name: upstream.name,
+    kind: upstream.kind,
+    hue: upstream.hue,
+    ...(cluster !== null ? { cluster } : {}),
+  };
 };
 
 export class DumpAccumulator {
@@ -106,6 +114,8 @@ export class DumpAccumulator {
   private sentPayloadBytes = 0;
   private model: string | null = null;
   private upstreamId: string | null = null;
+  private cluster: DumpClusterRef | null = null;
+  private routing: DumpRouting | null = null;
   private inputTokens: number | null = null;
   private outputTokens: number | null = null;
   private errorMeta: DumpErrorMeta | null = null;
@@ -182,9 +192,14 @@ export class DumpAccumulator {
     this.sentPayloadBytes += byteLength;
   }
 
+  recordRouting(routing: DumpRouting): void {
+    this.routing = routing;
+  }
+
   success(identity: TelemetryModelIdentity, usage: TokenUsage | null): void {
     this.model = identity.model;
     this.upstreamId = identity.upstream;
+    if (identity.cluster !== undefined) this.cluster = { id: identity.cluster.id, name: identity.cluster.name };
     this.inputTokens = tokenUsageInput(usage);
     this.outputTokens = usage?.output ?? null;
   }
@@ -294,7 +309,10 @@ export class DumpAccumulator {
       method: this.requestSnapshot.method,
       path: this.requestSnapshot.path,
       status: response.status,
-      upstream: await resolveUpstreamRef(this.upstreamId ?? this.http.exchanges.at(-1)?.upstreamId ?? null),
+      upstream: await resolveUpstreamRef(
+        this.upstreamId ?? this.http.exchanges.at(-1)?.upstreamId ?? null,
+        this.cluster ?? this.http.exchanges.at(-1)?.cluster ?? null,
+      ),
       model: this.model,
       inputTokens: this.inputTokens,
       outputTokens: this.outputTokens,
@@ -339,6 +357,7 @@ export class DumpAccumulator {
               error: response.streamError,
             },
           } : {}),
+          ...(this.routing !== null ? { routing: this.routing } : {}),
         },
         meta,
         request: {

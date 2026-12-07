@@ -24,4 +24,5 @@ export const telemetryModelIdentity = (candidate: ModelCandidate, modelKey: stri
   upstream: candidate.upstream.upstreamId,
   modelKey,
   pricing: candidate.model.pricing ?? null,
+  ...(candidate.cluster !== undefined ? { cluster: candidate.cluster } : {}),
 });

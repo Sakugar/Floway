@@ -3,6 +3,7 @@ import { openaiChatCompletionsAttempt, openaiChatCompletionsTarget } from './att
 import { renderOpenAIChatCompletionsFailure } from './errors.ts';
 import { iterateCandidates } from '../../shared/iterate-candidates.ts';
 import { enumerateModelCandidates } from '../../upstreams/resolution.ts';
+import { extractChatCompletionsSessionKey } from '../../upstreams/session-key.ts';
 import { selectAffinityCandidates } from '../shared/affinity/index.ts';
 import { noViableCandidateFailure } from '../shared/errors.ts';
 import type { ChatGatewayCtx } from '../shared/gateway-ctx.ts';
@@ -22,10 +23,10 @@ export const openaiChatCompletionsServe = {
     const { candidates: enumerated, sawModel } = await enumerateModelCandidates({
       subject: ctx.user,
       upstreamIds: ctx.upstreamIds,
-      randomizeUpstreams: ctx.randomizeUpstreams,
       model: payload.model,
       kind: 'chat',
       runtimeLocation: ctx.runtimeLocation,
+      sessionKey: extractChatCompletionsSessionKey(payload),
     });
     const affinity = await analyzeOpenAIChatCompletionsAffinity(payload, ctx.affinity.codec);
     const viable = enumerated.filter(c => openaiChatCompletionsTarget.canServe(c.model.endpoints));

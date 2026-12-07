@@ -235,6 +235,14 @@ const ollamaConfigSchema = z.object({
   cloudUsage: z.boolean().exactOptional(),
 });
 
+const clusterConfigSchema = z.object({
+  stickiness: z.object({
+    mode: z.enum(['session', 'none']),
+  }).exactOptional(),
+  quotaWeighting: z.boolean().exactOptional(),
+  members: z.never({ error: 'Cluster config no longer supports embedded members; members must be independent upstream rows.' }).exactOptional(),
+});
+
 const customManualModelsSchema = z.array(upstreamModelSchema);
 
 const azureManualModelsSchema = z.array(upstreamModelSchema)
@@ -363,7 +371,6 @@ const apiKeyUpstreamIdsSchema = z.array(z.string().min(1))
 export const createKeyBody = z.object({
   name: z.string().min(1),
   upstream_ids: apiKeyUpstreamIdsSchema,
-  randomize_upstreams: z.boolean().exactOptional(),
   dump_retention_seconds: dumpRetentionSecondsSchema.exactOptional(),
   responses_retention_seconds: openaiResponsesRetentionSecondsSchema.exactOptional(),
   ...keySourceShape,
@@ -374,7 +381,6 @@ export const rotateKeyBody = z.object(keySourceShape);
 export const updateKeyBody = z.object({
   name: z.string().min(1).exactOptional(),
   upstream_ids: apiKeyUpstreamIdsSchema,
-  randomize_upstreams: z.boolean().exactOptional(),
   dump_retention_seconds: dumpRetentionSecondsSchema.exactOptional(),
   responses_retention_seconds: openaiResponsesRetentionSecondsSchema.exactOptional(),
 });
@@ -422,6 +428,8 @@ const upstreamBaseFields = {
   proxy_fallback_list: proxyFallbackListSchema.exactOptional(),
   model_prefix: modelPrefixSchema.exactOptional(),
   hue: upstreamHueSchema,
+  cluster_id: z.string().min(1).exactOptional(),
+  cluster_weight: z.number().int().nonnegative().exactOptional(),
 };
 
 // Create accepts a discriminated union on `kind` for per-provider config
@@ -440,6 +448,7 @@ export const createUpstreamBody = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('claude-code'), ...upstreamBaseFields, config: z.unknown(), state: z.unknown().exactOptional() }),
   z.object({ kind: z.literal('kimi-code'), ...upstreamBaseFields, config: kimiCodeConfigSchema }),
   z.object({ kind: z.literal('ollama'), ...upstreamBaseFields, config: ollamaConfigSchema, manual_models: ollamaManualModelsSchema.exactOptional() }),
+  z.object({ kind: z.literal('cluster'), ...upstreamBaseFields, config: clusterConfigSchema }),
 ]);
 
 // Update is kind-agnostic: kind is read from the existing record, and
@@ -462,6 +471,7 @@ export const updateUpstreamBody = z.object({
   proxy_fallback_list: proxyFallbackListSchema.exactOptional(),
   model_prefix: modelPrefixSchema.exactOptional(),
   hue: upstreamHueSchema.exactOptional(),
+  cluster_weight: z.number().int().nonnegative().exactOptional(),
   // Patches only carry field diffs, not per-kind shape validation — the
   // handler dispatches on the existing row's kind and enforces the shape
   // there (Copilot/ChatGPT/Claude Code reject a config patch outright, since
@@ -470,6 +480,15 @@ export const updateUpstreamBody = z.object({
   // primitives / arrays / null from reaching the handler as `config`.
   config: z.record(z.string(), z.unknown()).exactOptional(),
   manual_models: z.array(upstreamModelSchema).exactOptional(),
+});
+
+export const moveIntoClusterBody = z.object({
+  cluster_id: z.string().min(1),
+  weight: z.number().int().nonnegative().exactOptional(),
+});
+
+export const reorderClusterMembersBody = z.object({
+  ids: z.array(z.string().min(1)),
 });
 
 export const reorderUpstreamsBody = z.object({
@@ -819,7 +838,7 @@ export const siteSettingsBody = z.object({
 // --- data transfer ---
 
 export const importBody = z.object({
-  version: z.literal(27, { error: 'version must be 27 — older export formats are not supported; re-export from the current deployment' }),
+  version: z.union([z.literal(27), z.literal(28)], { error: 'version must be 27 or 28 — older export formats are not supported; re-export from the current deployment' }),
   mode: z.enum(['merge', 'replace'], { error: "mode must be 'merge' or 'replace'" }),
   data: z.unknown().exactOptional(),
 });

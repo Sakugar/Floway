@@ -1,4 +1,4 @@
-import type { DumpCapture } from './types.ts';
+import type { DumpCapture, DumpClusterRef } from './types.ts';
 import { encodeBodyForWire } from './wire.ts';
 import { isReplayableBody, toRequestInit, type Fetcher } from '@floway-dev/http';
 
@@ -7,7 +7,9 @@ const errorText = (error: unknown): string => error instanceof Error ? error.sta
 export class HttpCapture {
   readonly exchanges: DumpCapture['exchanges'] = [];
 
-  wrapFetcher(fetcher: Fetcher, upstreamId: string): Fetcher {
+  wrapFetcher(fetcher: Fetcher, upstream: { readonly id: string; readonly name: string } | string, cluster?: DumpClusterRef): Fetcher {
+    const upstreamId = typeof upstream === 'string' ? upstream : upstream.id;
+    const upstreamName = typeof upstream === 'string' ? undefined : upstream.name;
     return async (url, init) => {
       const body = isReplayableBody(init.body) ? init.body.open() : init.body;
       const requestInit: RequestInit & { duplex: 'half' } = { ...toRequestInit(init, body), duplex: 'half' };
@@ -15,6 +17,8 @@ export class HttpCapture {
       const bytes = new Uint8Array(await request.arrayBuffer());
       const exchange: DumpCapture['exchanges'][number] = {
         upstreamId,
+        ...(upstreamName !== undefined ? { upstreamName } : {}),
+        ...(cluster !== undefined ? { cluster: { id: cluster.id, name: cluster.name } } : {}),
         request: {
           url,
           method: request.method,

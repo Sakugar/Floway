@@ -14,6 +14,7 @@ import {
 import type { DumpBodyDescriptor } from '../dump/storage-codec.ts';
 import type { DumpListOptions, DumpStore } from '../dump/store-contract.ts';
 import type {
+  DumpClusterRef,
   DumpMetadata,
   DumpRecordId,
   DumpUpstreamRef,
@@ -58,13 +59,17 @@ interface DumpRow {
 // `upstream-parse.ts` helpers — the write path already rejects bad values, but
 // a manual DB edit / migration slip would otherwise poison every read that
 // renders the badge. Same policy the SQL repo's own hydrator uses.
-const hydrateUpstream = (row: Pick<DumpRow, 'upstream_id' | 'upstream_name' | 'upstream_kind' | 'upstream_hue'>): DumpUpstreamRef | null => {
+const hydrateUpstream = (
+  row: Pick<DumpRow, 'upstream_id' | 'upstream_name' | 'upstream_kind' | 'upstream_hue'>,
+  cluster: DumpClusterRef | null | undefined,
+): DumpUpstreamRef | null => {
   if (row.upstream_id === null || row.upstream_name === null) return null;
   return {
     id: row.upstream_id,
     name: row.upstream_name,
     kind: parseUpstreamKind(row.upstream_id, row.upstream_kind),
     hue: parseUpstreamHue(row.upstream_id, row.upstream_hue),
+    ...(cluster != null ? { cluster } : {}),
   };
 };
 
@@ -258,10 +263,13 @@ export class FileDumpStore implements DumpStore {
     }
     const stmt = this.db.prepare(`${select} WHERE ${conditions.join(' AND ')} ORDER BY d.created_at DESC, d.id DESC LIMIT ?`).bind(...parameters, opts.limit);
     const { results } = await stmt.all<Pick<DumpRow, 'id' | 'meta_json' | 'upstream_id' | 'upstream_name' | 'upstream_kind' | 'upstream_hue'>>();
-    return results.map(row => ({
-      ...decodePersistedDumpMetadata(row.meta_json, `dump record ${row.id} metadata`),
-      upstream: hydrateUpstream(row),
-    }));
+    return results.map(row => {
+      const { cluster, ...persisted } = decodePersistedDumpMetadata(row.meta_json, `dump record ${row.id} metadata`);
+      return {
+        ...persisted,
+        upstream: hydrateUpstream(row, cluster),
+      };
+    });
   }
 
   async get(keyId: string, recordId: DumpRecordId): Promise<StoredDumpRecord | null> {
@@ -274,9 +282,10 @@ export class FileDumpStore implements DumpStore {
     ).bind(keyId, recordId, Date.now()).first<DumpRow>();
     if (!row) return null;
 
+    const { cluster, ...persisted } = decodePersistedDumpMetadata(row.meta_json, `dump record ${recordId} metadata`);
     const meta: DumpMetadata = {
-      ...decodePersistedDumpMetadata(row.meta_json, `dump record ${recordId} metadata`),
-      upstream: hydrateUpstream(row),
+      ...persisted,
+      upstream: hydrateUpstream(row, cluster),
     };
     const requestHeaders = decodeDumpHeaders(row.request_headers_json, `dump record ${recordId} request headers`);
     const requestDescriptor = row.request_body_descriptor === null
