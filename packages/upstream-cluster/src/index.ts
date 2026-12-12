@@ -1,11 +1,14 @@
 import { CLUSTER_DEFAULT_FLAGS } from './defaults.ts';
-import { createClusterUpstream } from './upstream.ts';
-import type { UpstreamModule } from '@floway-dev/upstream';
+import { upstreamRegistry, type UpstreamRegistration } from '@floway-dev/upstream';
 
-export const clusterUpstreamModule: UpstreamModule = {
-  create: createClusterUpstream,
+export const clusterUpstreamRegistration: UpstreamRegistration = {
+  kind: 'cluster',
   defaultFlags: CLUSTER_DEFAULT_FLAGS,
+  pipelines: {},
+  getModels: async () => [],
 };
+
+upstreamRegistry.register(clusterUpstreamRegistration);
 
 export { CLUSTER_DEFAULT_FLAGS } from './defaults.ts';
 export {
@@ -16,12 +19,6 @@ export {
   type ClusterUpstreamConfig,
   type ClusterUpstreamRecord,
 } from './config.ts';
-export {
-  createClusterUpstream,
-  clusterQuotaWeightingOf,
-  clusterStickinessOf,
-  type ClusterUpstream,
-} from './upstream.ts';
 export {
   computeTrafficShares,
   smoothWeights,

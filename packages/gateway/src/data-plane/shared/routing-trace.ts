@@ -1,36 +1,41 @@
-import type { GatewayCtx } from './gateway-ctx.ts';
+import type { DumpAccumulator } from '../../dump/accumulator.ts';
 import type { DumpRouting } from '../../dump/types.ts';
-import type { ModelCandidate } from '@floway-dev/upstream';
+import type { GatewayModelCandidate } from '../upstreams/resolution.ts';
 
 const MAX_TRACED_CANDIDATES = 20;
 
 export type RoutingAttemptOutcome = DumpRouting['attempts'][number]['outcome'];
+
+export interface RoutingTraceContext {
+  readonly apiKeyId: string;
+  readonly dump: Pick<DumpAccumulator, 'recordRouting'> | null;
+}
 
 export class RoutingTrace {
   private readonly candidates: DumpRouting['candidates'];
   private readonly attempts: DumpRouting['attempts'] = [];
 
   constructor(
-    candidates: readonly ModelCandidate[],
-    private readonly ctx: GatewayCtx,
+    candidates: readonly GatewayModelCandidate[],
+    private readonly ctx: RoutingTraceContext,
   ) {
     this.candidates = candidates.slice(0, MAX_TRACED_CANDIDATES).map(candidate => ({
-      upstreamId: candidate.upstream.upstreamId,
-      upstreamName: candidate.upstream.name,
+      upstreamId: candidate.upstream.id,
+      upstreamName: candidate.upstream.name ?? candidate.upstream.id,
       ...(candidate.cluster !== undefined ? { cluster: { id: candidate.cluster.id, name: candidate.cluster.name } } : {}),
       modelId: candidate.model.id,
     }));
   }
 
   record(
-    candidate: ModelCandidate,
+    candidate: GatewayModelCandidate,
     outcome: RoutingAttemptOutcome,
     status: number | undefined,
     startedAt: number,
     dialed: boolean,
   ): void {
     this.attempts.push({
-      upstreamId: candidate.upstream.upstreamId,
+      upstreamId: candidate.upstream.id,
       modelId: candidate.model.id,
       outcome,
       ...(status !== undefined ? { status } : {}),

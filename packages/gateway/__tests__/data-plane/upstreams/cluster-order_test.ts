@@ -3,51 +3,48 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import {
   type AffinityIdentity,
   candidateSatisfiesAffinityIdentity,
-  defineAffinityRequest,
+  defineAffinityAnalysis,
   selectAffinityCandidates,
-} from '../../../src/data-plane/chat/shared/affinity/index.ts';
+} from '../../../src/data-plane/pipelines/chat/common/lib/affinity.ts';
 import {
   orderClusterCandidates,
   resetClusterRoundRobin,
   smoothWeights,
 } from '../../../src/data-plane/upstreams/cluster-order.ts';
+import type { GatewayModelCandidate } from '../../../src/data-plane/upstreams/resolution.ts';
 import {
   extractAnthropicMessagesSessionKey,
   extractChatCompletionsSessionKey,
   extractResponsesSessionKey,
 } from '../../../src/data-plane/upstreams/session-key.ts';
-import { assertEquals, stubModelCandidate, stubUpstream } from '@floway-dev/test-utils';
-import type { ModelCandidate } from '@floway-dev/upstream';
+import { assertEquals, stubUpstreamModel, stubUpstreamSnapshot } from '@floway-dev/test-utils';
 
-const makeCandidate = (memberId: string, memberName: string, modelId = 'gpt-4o'): ModelCandidate => {
+const makeCandidate = (memberId: string, memberName: string, modelId = 'gpt-4o'): GatewayModelCandidate => {
   const scope = {
     bindToUpstream: true,
     key: `${memberId}:${modelId}`,
   };
   return {
-    ...stubModelCandidate({
-      upstream: {
-        upstreamId: memberId,
-        kind: 'custom',
-        name: memberName,
-        inboundHeaderAllowlist: [],
-        instance: stubUpstream(),
-      },
-      model: {
-        id: modelId,
-        upstreamModelId: modelId,
-        kind: 'chat',
-        endpoints: { openaiChatCompletions: {} },
-        enabledFlags: new Set(),
-        opaqueBlobCompatibilityScope: scope,
-      },
+    upstream: stubUpstreamSnapshot({
+      id: memberId,
+      kind: 'custom',
+      name: memberName,
+      cluster: { id: 'up_cluster', name: 'Cluster' },
+    }),
+    model: stubUpstreamModel({
+      id: modelId,
+      upstreamModelId: modelId,
+      kind: 'chat',
+      endpoints: { openaiChatCompletions: {} },
+      enabledFlags: [],
+      opaqueBlobCompatibilityScope: scope,
     }),
     cluster: { id: 'up_cluster', name: 'Cluster' },
   };
 };
 
 interface WeightedCandidate {
-  readonly candidate: ModelCandidate;
+  readonly candidate: GatewayModelCandidate;
   readonly weight: number;
 }
 
@@ -115,7 +112,7 @@ describe('Weighted HRW (Highest Random Weight) session stickiness', () => {
     const order1 = orderWeighted(candidates, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: 'sess_abc123', stickinessMode: 'session', quotaWeighting: false });
     const order2 = orderWeighted(candidates, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: 'sess_abc123', stickinessMode: 'session', quotaWeighting: false });
 
-    assertEquals(order1.map(c => c.upstream.upstreamId), order2.map(c => c.upstream.upstreamId));
+    assertEquals(order1.map(c => c.upstream.id), order2.map(c => c.upstream.id));
   });
 
   test('weight distribution over 10^5 keys matches weight ratios within statistical tolerance', () => {
@@ -131,7 +128,7 @@ describe('Weighted HRW (Highest Random Weight) session stickiness', () => {
     for (let i = 0; i < totalKeys; i++) {
       const key = `user_session_key_${i}`;
       const ordered = orderWeighted(candidates, { clusterId: 'up_cluster_1', modelId: 'gpt-4o', sessionKey: key, stickinessMode: 'session', quotaWeighting: false });
-      const winnerId = ordered[0]!.upstream.upstreamId;
+      const winnerId = ordered[0]!.upstream.id;
       counts[winnerId] = (counts[winnerId] ?? 0) + 1;
     }
 
@@ -168,8 +165,8 @@ describe('Weighted HRW (Highest Random Weight) session stickiness', () => {
 
     for (let i = 0; i < numKeys; i++) {
       const key = `session_stability_test_${i}`;
-      const winnerABC = orderWeighted(candidatesABC, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: key, stickinessMode: 'session', quotaWeighting: false })[0]!.upstream.upstreamId;
-      const winnerAC = orderWeighted(candidatesAC, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: key, stickinessMode: 'session', quotaWeighting: false })[0]!.upstream.upstreamId;
+      const winnerABC = orderWeighted(candidatesABC, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: key, stickinessMode: 'session', quotaWeighting: false })[0]!.upstream.id;
+      const winnerAC = orderWeighted(candidatesAC, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: key, stickinessMode: 'session', quotaWeighting: false })[0]!.upstream.id;
 
       if (winnerABC === 'cm_A') {
         assertEquals(winnerAC, 'cm_A', `Session ${key} moved from A to ${winnerAC} when B was removed`);
@@ -191,7 +188,7 @@ describe('Weighted HRW (Highest Random Weight) session stickiness', () => {
 
 describe('Round-robin without session key', () => {
   const winners = (candidates: readonly WeightedCandidate[], count: number, modelId = 'gpt-4o', clusterId = 'up_cluster') =>
-    Array.from({ length: count }, () => orderWeighted(candidates, { clusterId, modelId, sessionKey: undefined, stickinessMode: 'session', quotaWeighting: false })[0]!.upstream.upstreamId);
+    Array.from({ length: count }, () => orderWeighted(candidates, { clusterId, modelId, sessionKey: undefined, stickinessMode: 'session', quotaWeighting: false })[0]!.upstream.id);
 
   beforeEach(() => resetClusterRoundRobin());
 
@@ -210,7 +207,7 @@ describe('Round-robin without session key', () => {
 
   test('stickiness mode "none" ignores the session key and rotates', () => {
     const candidates = [weighted('cm_1', 'M1', 100), weighted('cm_2', 'M2', 100)];
-    const picked = Array.from({ length: 4 }, () => orderWeighted(candidates, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: 'fixed', stickinessMode: 'none', quotaWeighting: false })[0]!.upstream.upstreamId);
+    const picked = Array.from({ length: 4 }, () => orderWeighted(candidates, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: 'fixed', stickinessMode: 'none', quotaWeighting: false })[0]!.upstream.id);
     assertEquals(picked, ['cm_1', 'cm_2', 'cm_1', 'cm_2']);
   });
 
@@ -232,7 +229,7 @@ describe('Round-robin without session key', () => {
   test('fallback order lists every member exactly once', () => {
     const candidates = [weighted('cm_1', 'M1', 100), weighted('cm_2', 'M2', 100), weighted('cm_3', 'M3', 100)];
     const ordered = orderWeighted(candidates, { clusterId: 'up_cluster', modelId: 'gpt-4o', sessionKey: undefined, stickinessMode: 'session', quotaWeighting: false });
-    assertEquals(ordered.map(c => c.upstream.upstreamId).sort(), ['cm_1', 'cm_2', 'cm_3']);
+    assertEquals(ordered.map(c => c.upstream.id).sort(), ['cm_1', 'cm_2', 'cm_3']);
   });
 });
 
@@ -240,7 +237,7 @@ describe('Affinity compatibility scope per cluster member', () => {
   const upstreamId = 'up_cluster';
   const modelId = 'gpt-4o';
 
-  const makeCandidateWithMemberScope = (memberId: string): ModelCandidate => makeCandidate(memberId, `Member ${memberId}`, modelId);
+  const makeCandidateWithMemberScope = (memberId: string): GatewayModelCandidate => makeCandidate(memberId, `Member ${memberId}`, modelId);
 
   test('required opaque state minted by member X only accepts X candidate', () => {
     const candX = makeCandidateWithMemberScope('cm_x');
@@ -256,19 +253,19 @@ describe('Affinity compatibility scope per cluster member', () => {
     };
 
     const affinity = (requiredTargets: readonly AffinityIdentity[] = []) =>
-      defineAffinityRequest(requiredTargets, candidate => {
+      defineAffinityAnalysis(requiredTargets, candidate => {
         const unsatisfiedTargets = requiredTargets.filter(target => !candidateSatisfiesAffinityIdentity(candidate, target));
         return unsatisfiedTargets.length > 0
           ? { kind: 'rejected' }
-          : { kind: 'accepted', degrades: false, materialize: () => undefined };
+          : { kind: 'accepted', degrades: false };
       });
 
     const selection = selectAffinityCandidates([candY, candX], affinity([targetX]));
     assertEquals('kind' in selection, false);
     if (!('kind' in selection)) {
-      assertEquals(selection.candidates.length, 1);
-      assertEquals(selection.candidates[0]!.upstream.upstreamId, 'cm_x');
-      assertEquals(selection.candidates[0]!.cluster?.id, upstreamId);
+      assertEquals(selection.length, 1);
+      assertEquals(selection[0]!.upstream.id, 'cm_x');
+      assertEquals(selection[0]!.cluster?.id, upstreamId);
     }
 
     const failedSelection = selectAffinityCandidates([candY], affinity([targetX]));
@@ -288,17 +285,17 @@ describe('Affinity compatibility scope per cluster member', () => {
       },
     };
 
-    const optionalAffinity = defineAffinityRequest([], candidate => {
+    const optionalAffinity = defineAffinityAnalysis([], candidate => {
       const preserves = candidateSatisfiesAffinityIdentity(candidate, targetX);
-      return { kind: 'accepted', degrades: !preserves, materialize: () => undefined };
+      return { kind: 'accepted', degrades: !preserves };
     });
 
     const selection = selectAffinityCandidates([candY, candX], optionalAffinity);
     assertEquals('kind' in selection, false);
     if (!('kind' in selection)) {
-      assertEquals(selection.candidates.length, 2);
-      assertEquals(selection.candidates[0]!.upstream.upstreamId, 'cm_x');
-      assertEquals(selection.candidates[1]!.upstream.upstreamId, 'cm_y');
+      assertEquals(selection.length, 2);
+      assertEquals(selection[0]!.upstream.id, 'cm_x');
+      assertEquals(selection[1]!.upstream.id, 'cm_y');
     }
   });
 });

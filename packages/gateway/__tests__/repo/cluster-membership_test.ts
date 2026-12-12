@@ -175,8 +175,8 @@ describe.each(FACTORIES)('cluster membership repository (%s)', (_label, makeRepo
     // listAddressableIdsForUpstreams attributes member models to their top-level cluster id and deduplicates.
     const addressable = await repo.upstreamModels.listAddressableIdsForUpstreams(['cluster_a', 'standalone_first']);
     expect([...addressable].sort((a, b) => a.upstreamId.localeCompare(b.upstreamId))).toEqual([
-      { upstreamId: 'cluster_a', addressableId: 'gpt-5' },
-      { upstreamId: 'standalone_first', addressableId: 'gpt-5' },
+      { upstreamId: 'cluster_a', modelId: 'gpt-5', addressableId: 'gpt-5' },
+      { upstreamId: 'standalone_first', modelId: 'gpt-5', addressableId: 'gpt-5' },
     ]);
   });
 });

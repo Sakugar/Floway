@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
 
-import { clusterUpstreamModule } from '../src/index.ts';
-import { stubUpstreamRuntimeRepo } from '@floway-dev/test-utils';
-import { directFetcher, type UpstreamRecord } from '@floway-dev/upstream';
+import { clusterUpstreamRegistration } from '../src/index.ts';
+import { stubUpstreamRuntimeRepo, testFetcher } from '@floway-dev/test-utils';
+import type { UpstreamRecord } from '@floway-dev/upstream';
 
 const record: UpstreamRecord = {
   id: 'up_cluster',
@@ -24,9 +24,8 @@ const record: UpstreamRecord = {
   clusterWeight: null,
 };
 
-test('clusterUpstreamModule creates a virtual upstream with no direct models', async () => {
-  const created = clusterUpstreamModule.create(record);
-  expect(created.upstreamId).toBe('up_cluster');
-  expect(created.kind).toBe('cluster');
-  expect(await created.instance.getModels({ fetcher: directFetcher, repo: stubUpstreamRuntimeRepo() })).toEqual([]);
+test('clusterUpstreamRegistration registers a virtual upstream with no direct models or pipelines', async () => {
+  expect(clusterUpstreamRegistration.kind).toBe('cluster');
+  expect(clusterUpstreamRegistration.pipelines).toEqual({});
+  expect(await clusterUpstreamRegistration.getModels(record, { fetcher: testFetcher, repo: stubUpstreamRuntimeRepo() })).toEqual([]);
 });

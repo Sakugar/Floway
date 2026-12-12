@@ -1,8 +1,13 @@
 import { quotaWeightFactors } from './quota-weights.ts';
-import type { ModelCandidate } from '@floway-dev/upstream';
-import { smoothWeights, type ClusterStickinessMode } from '@floway-dev/upstream-cluster';
+import type { GatewayModelCandidate } from './resolution.ts';
+import {
+  recordClusterMemberFailure,
+  recordClusterMemberSuccess,
+  smoothWeights,
+  type ClusterStickinessMode,
+} from '@floway-dev/upstream-cluster';
 
-export { smoothWeights };
+export { recordClusterMemberFailure, recordClusterMemberSuccess, smoothWeights };
 
 const FNV_OFFSET_BASIS = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
@@ -35,7 +40,7 @@ export interface OrderClusterCandidatesArgs {
   readonly stickinessMode: ClusterStickinessMode;
   readonly quotaWeighting: boolean;
   readonly sessionKey?: string | undefined;
-  readonly candidates: readonly ModelCandidate[];
+  readonly candidates: readonly GatewayModelCandidate[];
   readonly weights?: readonly number[] | undefined;
 }
 
@@ -47,15 +52,15 @@ export const resetClusterRoundRobin = (): void => {
 
 const roundRobinOrder = (
   key: string,
-  candidates: readonly ModelCandidate[],
+  candidates: readonly GatewayModelCandidate[],
   effectiveWeights: readonly number[],
-): ModelCandidate[] => {
+): GatewayModelCandidate[] => {
   const previous = roundRobinScores.get(key);
   const scores = new Map<string, number>();
   let total = 0;
 
   const entries = candidates.map((candidate, index) => {
-    const memberId = candidate.upstream.upstreamId;
+    const memberId = candidate.upstream.id;
     const weight = effectiveWeights[index]!;
     const score = (previous?.get(memberId) ?? 0) + weight;
     scores.set(memberId, score);
@@ -78,7 +83,7 @@ export const orderClusterCandidates = ({
   sessionKey,
   candidates,
   weights,
-}: OrderClusterCandidatesArgs): ModelCandidate[] => {
+}: OrderClusterCandidatesArgs): GatewayModelCandidate[] => {
   if (candidates.length <= 1) return [...candidates];
 
   const rawWeights = weights ?? candidates.map(() => 100);
@@ -89,7 +94,7 @@ export const orderClusterCandidates = ({
 
   if (stickinessMode === 'session' && sessionKey !== undefined && sessionKey !== '') {
     const scored = candidates.map((candidate, index) => {
-      const memberId = candidate.upstream.upstreamId;
+      const memberId = candidate.upstream.id;
       const weight = effectiveWeights[index]!;
       if (weight <= 0) return { candidate, memberId, score: Number.POSITIVE_INFINITY };
       const h = hash64(`${clusterId}${sessionKey}${memberId}`);

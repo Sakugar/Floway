@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'vitest';
 
-import { callChatGPTOpenAIResponses } from '../src/fetch.ts';
+import { chatgptPipelines } from '../src/pipelines/index.ts';
 import { chatgptQuotaExhaustedUntil, chatgptQuotaWindows } from '../src/quota-restriction.ts';
 import type { ChatGPTAccountCredential, ChatGPTQuotaSnapshot, ChatGPTQuotaSnapshotEntryMap } from '../src/state.ts';
-import { noopUpstreamCallOptions, stubUpstreamModel, withMockedFetch } from '@floway-dev/test-utils';
+import { getHeader } from '@floway-dev/pipeline';
+import { runPipeline, stubUpstreamModel, stubUpstreamRuntimeRepo, stubUpstreamServices } from '@floway-dev/test-utils';
+import { toUpstreamSnapshot, type UpstreamRecord } from '@floway-dev/upstream';
 
 const NOW = Date.parse('2026-06-05T00:30:00.000Z');
 
@@ -67,27 +69,58 @@ test('a spent ChatGPT account answers 429 locally before token refresh or networ
     ...spent,
     primary_reset_after_at: '2099-01-01T00:00:00.000Z',
   };
-  const result = await withMockedFetch(() => {
-    dialed = true;
-    return new Response('{}');
-  }, () => callChatGPTOpenAIResponses({
-    upstreamId: 'up_chatgpt',
-    account: account({ premium: { fetchedAt: 1, data: futureSpent } }),
-    model: stubUpstreamModel({ id: 'gpt-5', upstreamModelId: 'gpt-5', endpoints: { openaiResponses: {} } }),
-    body: { input: [] },
-    headers: new Headers(),
-    effects: {
-      persistRefreshTokenRotation: async () => {},
-      persistTerminalState: async () => {},
+  const upstreamRecord: UpstreamRecord & { version: number } = {
+    id: 'up_chatgpt',
+    kind: 'chatgpt',
+    name: 'ChatGPT',
+    enabled: true,
+    usageRefreshIntervalMinutes: 0,
+    sortOrder: 0,
+    createdAt: '2026-06-01T00:00:00.000Z',
+    updatedAt: '2026-06-01T00:00:00.000Z',
+    config: {
+      accounts: [{ email: 'u@example.com', chatgptAccountId: 'acc', chatgptUserId: 'usr', planType: 'plus' }],
     },
-    call: noopUpstreamCallOptions(),
-  }));
+    state: { accounts: [account({ premium: { fetchedAt: 1, data: futureSpent } })] },
+    flagOverrides: {},
+    disabledPublicModelIds: [],
+    proxyFallbackList: [],
+    modelPrefix: null,
+    hue: 210,
+    clusterId: null,
+    clusterWeight: null,
+    version: 1,
+  };
+  const services = stubUpstreamServices({
+    http: {
+      fetcher: () => async () => {
+        dialed = true;
+        return new Response('{}');
+      },
+    },
+    repo: stubUpstreamRuntimeRepo({
+      upstreams: {
+        getById: async () => upstreamRecord,
+        saveState: async () => {},
+      },
+    }),
+  });
+  const { response: { response } } = await runPipeline(
+    chatgptPipelines.openaiResponses,
+    {
+      upstream: toUpstreamSnapshot(upstreamRecord),
+      model: stubUpstreamModel({ id: 'gpt-5', upstreamModelId: 'gpt-5', endpoints: { openaiResponses: {} } }),
+      payload: { input: [] },
+      'inbound.http.headers': [],
+    },
+    services,
+  );
 
   expect(dialed).toBe(false);
-  expect(result.ok).toBe(false);
-  if (result.ok) return;
-  expect(result.http.status).toBe(429);
-  expect(Number(result.http.headers.get('retry-after'))).toBeGreaterThan(0);
+  expect(response.ok).toBe(false);
+  if (response.ok || response.error.kind !== 'raw') return;
+  expect(response.error.head.status).toBe(429);
+  expect(Number(getHeader(response.error.head.headers, 'retry-after'))).toBeGreaterThan(0);
 });
 
 test('chatgptQuotaWindows reports every dated window, and none for an account with credits', () => {

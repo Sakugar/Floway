@@ -10,11 +10,11 @@ import { zValidator } from '../../../src/middleware/zod-validator.ts';
 import { initRepo } from '../../../src/repo/index.ts';
 import { SqlRepo } from '../../../src/repo/sql.ts';
 import type { ApiKey, GroupWithMembers, Repo, PerformanceTelemetryRecord, WebSearchUsageRecord, StoredOpenAIResponsesItem, StoredUpstreamRecord, UsageRecord, User } from '../../../src/repo/types.ts';
-import { tokenUsageMetrics } from '../../../src/repo/usage-metrics.ts';
 import { installDumpStubs } from '../../dump/test-fixtures.ts';
 import { InMemoryRepo } from '../../repo/memory.ts';
 import { createSqliteTestDb } from '../../repo/test-sqlite.ts';
 import { saveUpstreamForTest } from '../../repo/upstreams.ts';
+import { tokenUsageMetrics } from '../../repo/usage-metrics.ts';
 import { assertEquals } from '@floway-dev/test-utils';
 
 const KEY_A: ApiKey = {
@@ -206,7 +206,6 @@ const USAGE_1: UsageRecord = {
   keyId: 'key-a',
   model: 'claude-opus-4-7',
   upstream: 'up_copilot_a',
-  modelKey: 'claude-opus-4.7',
   hour: '2026-01-01T10',
   pricingSelector: { serviceTier: 'fast' },
   requests: 5,
@@ -217,7 +216,6 @@ const USAGE_2: UsageRecord = {
   keyId: 'key-b',
   model: 'gpt-public',
   upstream: 'up_azure_a',
-  modelKey: 'gpt-prod',
   hour: '2026-01-01T11',
   pricingSelector: {},
   requests: 3,
@@ -777,7 +775,7 @@ test('replace-mode import clears sessions before writing users', async () => {
     performanceIncluded: false,
     searchConfig: DEFAULT_WEB_SEARCH_CONFIG,
     siteSettings: { siteName: null },
-  }, 27);
+  }, 28);
 
   assertEquals(result.status, 200);
   // No public listAll on sessions; create a fresh session and check the

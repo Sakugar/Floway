@@ -1,14 +1,33 @@
 import { isEqual, uniqWith } from 'es-toolkit';
 
 import { orderClusterCandidates } from './cluster-order.ts';
-import { createUpstream } from './registry.ts';
+import '../../upstreams/registry.ts';
 import { createAccessResolver } from '../../access-control/resolution.ts';
-import { createPerRequestFetcher } from '../../dial/per-request.ts';
 import { getRepo } from '../../repo/index.ts';
-import type { ModelAliasRecord, ResolvedClusterMeta, ResolvedUpstreamModelMatch, StoredUpstreamRecord, User } from '../../repo/types.ts';
-import type { ModelKind } from '@floway-dev/protocols/common';
-import type { Fetcher, ModelCandidate, Upstream } from '@floway-dev/upstream';
+import type { ModelAliasRecord, Repo, ResolvedClusterMeta, ResolvedUpstreamModelMatch, StoredUpstreamRecord, User } from '../../repo/types.ts';
+import type { AliasRules, ModelKind } from '@floway-dev/protocols/common';
+import { toUpstreamSnapshot, upstreamRegistry, type QuotaWindow, type UpstreamModel, type UpstreamSnapshot } from '@floway-dev/upstream';
 import { isClusterMemberCooling } from '@floway-dev/upstream-cluster';
+
+export interface GatewayModelCandidate {
+  readonly upstream: UpstreamSnapshot;
+  readonly model: UpstreamModel;
+  readonly cluster?: { readonly id: string; readonly name: string } | undefined;
+  readonly quotaWindows?: readonly QuotaWindow[] | undefined;
+  readonly rules?: AliasRules;
+}
+
+export interface EnumerateModelCandidatesInput {
+  readonly subject: User;
+  // null = unrestricted; empty list = no upstreams visible. Acts strictly as
+  // an allow-list without affecting global routing order (D004).
+  readonly upstreamIds: readonly string[] | null;
+  readonly model: string;
+  readonly kind: ModelKind;
+  // Optional in-memory session key for cluster HRW stickiness (never logged).
+  readonly sessionKey?: string | undefined;
+  readonly repo?: Repo;
+}
 
 const shuffled = <T>(items: readonly T[]): T[] => {
   const result = [...items];
@@ -26,7 +45,7 @@ const orderAliasTargets = (alias: ModelAliasRecord): readonly ModelAliasRecord['
 
 interface CandidateGroup {
   readonly cluster?: ResolvedClusterMeta | undefined;
-  readonly entries: Array<{ readonly candidate: ModelCandidate; readonly weight: number }>;
+  readonly entries: Array<{ readonly candidate: GatewayModelCandidate; readonly weight: number }>;
 }
 
 // Build candidates for one concrete inbound model id from pre-resolved,
@@ -38,9 +57,9 @@ const buildTargetCandidates = (
   targetModelId: string,
   kind: ModelKind,
   sessionKey: string | undefined,
-  upstreamFor: (upstream: StoredUpstreamRecord) => Upstream,
-  fetcherFor: (upstreamId: string) => Fetcher,
-): { readonly candidates: readonly ModelCandidate[]; readonly sawModel: boolean } => {
+  snapshotFor: (upstream: StoredUpstreamRecord, cluster?: ResolvedClusterMeta) => UpstreamSnapshot,
+  quotaWindowsFor: (upstream: StoredUpstreamRecord) => readonly QuotaWindow[] | undefined,
+): { readonly candidates: readonly GatewayModelCandidate[]; readonly sawModel: boolean } => {
   if (matches.length === 0) return { candidates: [], sawModel: false };
 
   const groupsByKey = new Map<string, CandidateGroup>();
@@ -50,14 +69,15 @@ const buildTargetCandidates = (
   for (const match of matches) {
     sawModel = true;
     if (match.model.kind !== kind) continue;
-    const upstream = upstreamFor(match.upstream);
-    const candidate: ModelCandidate = {
+    const upstream = snapshotFor(match.upstream, match.cluster);
+    const quotaWindows = quotaWindowsFor(match.upstream);
+    const candidate: GatewayModelCandidate = {
       upstream,
       model: match.model,
-      fetcher: fetcherFor(upstream.upstreamId),
       ...(match.cluster !== undefined ? { cluster: { id: match.cluster.id, name: match.cluster.name } } : {}),
+      ...(quotaWindows !== undefined ? { quotaWindows } : {}),
     };
-    const groupKey = match.cluster?.id ?? upstream.upstreamId;
+    const groupKey = match.cluster?.id ?? upstream.id;
     let group = groupsByKey.get(groupKey);
     if (group === undefined) {
       group = { cluster: match.cluster, entries: [] };
@@ -67,7 +87,7 @@ const buildTargetCandidates = (
     group.entries.push({ candidate, weight: match.upstream.clusterWeight ?? 100 });
   }
 
-  const ordered: ModelCandidate[] = [];
+  const ordered: GatewayModelCandidate[] = [];
   for (const group of groupOrder) {
     if (group.cluster === undefined || group.entries.length <= 1) {
       for (const entry of group.entries) ordered.push(entry.candidate);
@@ -75,7 +95,7 @@ const buildTargetCandidates = (
     }
     const clusterId = group.cluster.id;
     const nonCooling = group.entries.filter(entry =>
-      !isClusterMemberCooling(clusterId, entry.candidate.upstream.upstreamId, entry.candidate.model.id));
+      !isClusterMemberCooling(clusterId, entry.candidate.upstream.id, entry.candidate.model.id));
     const eligible = nonCooling.length > 0 ? nonCooling : group.entries;
     if (eligible.length <= 1) {
       ordered.push(eligible[0]!.candidate);
@@ -95,35 +115,23 @@ const buildTargetCandidates = (
   return { candidates: ordered, sawModel };
 };
 
-// Per-request model resolution. Speculatively issues alias lookup, direct
-// `upstream_models` resolution, and (for non-admin callers) group membership in
-// one parallel RTT so direct hits pay 1 metadata RTT for admins and 2 for
-// non-admins, plus an optional proxy-load RTT only when matched upstreams
-// reference configured proxies. Only permitted, matched upstreams are
-// instantiated as `Upstream`s.
+// Pure catalog candidate discovery: resolves alias targets, upstream models,
+// and caller Model.Use grants without performing any proxy catalog loads or
+// fetcher construction.
 export const enumerateModelCandidates = async ({
-  subject, upstreamIds, model, kind, runtimeLocation, sessionKey,
-}: {
-  subject: User;
-  // null = unrestricted; empty list = no upstreams visible. Acts strictly as
-  // an allow-list without affecting global routing order (D004).
-  upstreamIds: readonly string[] | null;
-  model: string;
-  kind: ModelKind;
-  // Runtime location tag for this request — see GatewayCtx.runtimeLocation.
-  // Threaded into the per-request fetcher so colo-scoped fallback entries
-  // can be honoured at dial time.
-  runtimeLocation: string;
-  // Optional in-memory session key for cluster HRW stickiness (never logged).
-  sessionKey?: string | undefined;
-}): Promise<{
-  readonly candidates: readonly ModelCandidate[];
+  subject,
+  upstreamIds,
+  model,
+  kind,
+  sessionKey,
+  repo = getRepo(),
+}: EnumerateModelCandidatesInput): Promise<{
+  readonly candidates: readonly GatewayModelCandidate[];
   readonly sawModel: boolean;
 }> => {
   if (upstreamIds !== null && upstreamIds.length === 0) {
     return { candidates: [], sawModel: false };
   }
-  const repo = getRepo();
   const [alias, directMatches, subjectGroupIds] = await Promise.all([
     repo.modelAliases.getByName(model),
     repo.upstreamModels.resolve({ modelIds: [model], upstreamIds }),
@@ -182,29 +190,30 @@ export const enumerateModelCandidates = async ({
     return { candidates: [], sawModel: false };
   }
 
-  const matchedUpstreamsById = new Map<string, StoredUpstreamRecord>();
-  for (const match of permittedMatches) {
-    if (match.model.kind === kind && !matchedUpstreamsById.has(match.upstream.id)) {
-      matchedUpstreamsById.set(match.upstream.id, match.upstream);
+  const snapshotCache = new Map<string, UpstreamSnapshot>();
+  const snapshotFor = (record: StoredUpstreamRecord, cluster?: ResolvedClusterMeta): UpstreamSnapshot => {
+    const cacheKey = `${record.id}\0${cluster?.id ?? ''}`;
+    let snapshot = snapshotCache.get(cacheKey);
+    if (snapshot === undefined) {
+      const base = toUpstreamSnapshot(record);
+      snapshot = cluster !== undefined
+        ? { ...base, cluster: { id: cluster.id, name: cluster.name } }
+        : base;
+      snapshotCache.set(cacheKey, snapshot);
     }
-  }
-  if (matchedUpstreamsById.size === 0) {
-    return { candidates: [], sawModel: true };
-  }
+    return snapshot;
+  };
 
-  const fetcherFor = await createPerRequestFetcher(runtimeLocation, [...matchedUpstreamsById.values()]);
-  const upstreamCache = new Map<string, Upstream>();
-  const upstreamFor = (record: StoredUpstreamRecord): Upstream => {
-    let upstream = upstreamCache.get(record.id);
-    if (upstream === undefined) {
-      upstream = createUpstream(record);
-      upstreamCache.set(record.id, upstream);
-    }
-    return upstream;
+  const quotaWindowsCache = new Map<string, readonly QuotaWindow[] | undefined>();
+  const quotaWindowsFor = (record: StoredUpstreamRecord): readonly QuotaWindow[] | undefined => {
+    if (quotaWindowsCache.has(record.id)) return quotaWindowsCache.get(record.id);
+    const windows = upstreamRegistry.get(record.kind).quotaWindows?.(record);
+    quotaWindowsCache.set(record.id, windows);
+    return windows;
   };
 
   if (orderedTargets === null) {
-    return buildTargetCandidates(permittedMatches, model, kind, sessionKey, upstreamFor, fetcherFor);
+    return buildTargetCandidates(permittedMatches, model, kind, sessionKey, snapshotFor, quotaWindowsFor);
   }
 
   const matchesByInputId = new Map<string, ResolvedUpstreamModelMatch[]>();
@@ -218,10 +227,10 @@ export const enumerateModelCandidates = async ({
   }
 
   let sawModel = false;
-  const flat: ModelCandidate[] = [];
+  const flat: GatewayModelCandidate[] = [];
   for (const target of orderedTargets) {
     const targetMatches = matchesByInputId.get(target.target_model_id) ?? [];
-    const result = buildTargetCandidates(targetMatches, target.target_model_id, kind, sessionKey, upstreamFor, fetcherFor);
+    const result = buildTargetCandidates(targetMatches, target.target_model_id, kind, sessionKey, snapshotFor, quotaWindowsFor);
     if (result.sawModel) sawModel = true;
     for (const candidate of result.candidates) {
       flat.push({ ...candidate, rules: target.rules });
@@ -229,7 +238,7 @@ export const enumerateModelCandidates = async ({
   }
   const deduped = uniqWith(flat, (candidate, existing) =>
     candidate.model.id === existing.model.id
-    && candidate.upstream.upstreamId === existing.upstream.upstreamId
+    && candidate.upstream.id === existing.upstream.id
     && candidate.cluster?.id === existing.cluster?.id
     && isEqual(candidate.rules, existing.rules));
   return { candidates: deduped, sawModel };

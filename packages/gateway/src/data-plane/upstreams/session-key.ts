@@ -1,13 +1,18 @@
+import { getHeader, type HttpHeaders } from '@floway-dev/pipeline';
+
 const nonEmptyString = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed === '' ? undefined : trimmed;
 };
 
-const firstHeader = (headers: Headers | undefined, names: readonly string[]): string | undefined => {
+type HeaderSource = Headers | HttpHeaders | undefined;
+
+const firstHeader = (headers: HeaderSource, names: readonly string[]): string | undefined => {
   if (headers === undefined) return undefined;
   for (const name of names) {
-    const value = nonEmptyString(headers.get(name));
+    const raw = headers instanceof Headers ? headers.get(name) : getHeader(headers, name);
+    const value = nonEmptyString(raw);
     if (value !== undefined) return value;
   }
   return undefined;
@@ -32,7 +37,7 @@ const ANTHROPIC_SESSION_HEADERS = [
 
 export const extractResponsesSessionKey = (
   payload: { readonly prompt_cache_key?: unknown },
-  headers?: Headers,
+  headers?: HeaderSource,
 ): string | undefined =>
   nonEmptyString(payload.prompt_cache_key) ?? firstHeader(headers, RESPONSES_SESSION_HEADERS);
 
@@ -43,6 +48,6 @@ export const extractChatCompletionsSessionKey = (
 
 export const extractAnthropicMessagesSessionKey = (
   payload: { readonly metadata?: { readonly user_id?: unknown } | null },
-  headers?: Headers,
+  headers?: HeaderSource,
 ): string | undefined =>
   nonEmptyString(payload.metadata?.user_id) ?? firstHeader(headers, ANTHROPIC_SESSION_HEADERS);

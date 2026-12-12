@@ -1,10 +1,12 @@
 import { expect, test } from 'vitest';
 
 import { recentState, record, usage } from './fixtures.ts';
+import { kimiCodePipelines } from '../src/pipelines/index.ts';
 import { kimiCodeQuotaExhaustedUntil, kimiCodeQuotaWindows } from '../src/quota-restriction.ts';
 import type { KimiCodeUpstreamState } from '../src/state.ts';
-import { createKimiCodeUpstream } from '../src/upstream.ts';
-import { noopUpstreamCallOptions, stubUpstreamModel, withMockedFetch } from '@floway-dev/test-utils';
+import { getHeader } from '@floway-dev/pipeline';
+import { runPipeline, stubUpstreamModel, stubUpstreamRuntimeRepo, stubUpstreamServices } from '@floway-dev/test-utils';
+import { toUpstreamSnapshot } from '@floway-dev/upstream';
 
 const reset = '2099-01-01T00:00:00Z';
 const spentState = (resetTime = reset): KimiCodeUpstreamState => {
@@ -21,20 +23,36 @@ test('a window at its full allowance blocks until its reset', () => {
 });
 
 test('a spent account answers 429 locally without dialing Kimi Code', async () => {
-  const upstream = createKimiCodeUpstream(record({ state: spentState() }));
+  const upstreamRecord = { ...record({ state: spentState() }), version: 1 };
   let dialed = false;
-  const result = await withMockedFetch(() => {
-    dialed = true;
-    return new Response('{}');
-  }, () => upstream.instance.callOpenAIChatCompletions(
-    stubUpstreamModel({ id: 'kimi-for-coding', upstreamData: { standardModelId: 'kimi-for-coding' } }),
-    { messages: [{ role: 'user', content: 'hello' }] }, undefined, noopUpstreamCallOptions(),
-  ));
+  const services = stubUpstreamServices({
+    http: {
+      fetcher: () => async () => {
+        dialed = true;
+        return new Response('{}');
+      },
+    },
+    repo: stubUpstreamRuntimeRepo({
+      upstreams: {
+        getById: async () => upstreamRecord,
+        saveState: async () => {},
+      },
+    }),
+  });
+  const { response: { response } } = await runPipeline(
+    kimiCodePipelines.openaiChatCompletions,
+    {
+      upstream: toUpstreamSnapshot(upstreamRecord),
+      model: stubUpstreamModel({ id: 'kimi-for-coding', upstreamData: { standardModelId: 'kimi-for-coding' } }),
+      payload: { messages: [{ role: 'user', content: 'hello' }] },
+    },
+    services,
+  );
   expect(dialed).toBe(false);
-  expect(result.ok).toBe(false);
-  if (result.ok) return;
-  expect(result.http.status).toBe(429);
-  expect(Number(result.http.headers.get('retry-after'))).toBeGreaterThan(0);
+  expect(response.ok).toBe(false);
+  if (response.ok || response.error.kind !== 'raw') return;
+  expect(response.error.head.status).toBe(429);
+  expect(Number(getHeader(response.error.head.headers, 'retry-after'))).toBeGreaterThan(0);
 });
 
 test('kimiCodeQuotaWindows reports what is left of every window', () => {

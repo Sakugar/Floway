@@ -4,7 +4,8 @@
 
 import type { CatalogModel, CodexCatalogCapabilities, CodexReasoningLevel, CodexServiceTier } from './catalog.ts';
 import { synthesizedBaseInstructions } from './synthesized-base-instructions.ts';
-import type { InternalModel, UpstreamModel } from '@floway-dev/upstream';
+import type { InternalModel } from '../upstreams/catalog.ts';
+import type { UpstreamModel } from '@floway-dev/upstream';
 import type { ChatGPTCodexModelMetadata } from '@floway-dev/upstream-chatgpt';
 
 // Keep the established 128K compaction policy for synthesized models whose
@@ -25,6 +26,28 @@ const BASELINE = {
   supports_parallel_tool_calls: true,
   supported_reasoning_levels: [],
   shell_type: 'shell_command',
+  // Synthesized models match modern Codex flagships in `code_mode_only` so
+  // `synthesizedBaseInstructions`'s `functions.exec` / `ALL_TOOLS` guidance
+  // aligns with the exposed tools, and `apply_patch_tool_type: 'freeform'`
+  // registers `tools.apply_patch` inside `exec` while hiding the top-level tool.
+  // Keep `supports_search_tool: false`: enabling it makes Codex emit
+  // `tool_search` and `defer_loading: true` tools that non-OpenAI models do
+  // not support and Floway's Responses translator explicitly rejects.
+  // https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/protocol/src/openai_models.rs#L509-L514
+  // https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/tools/spec_plan.rs#L268-L276
+  // https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/tools/spec_plan.rs#L397-L403
+  // https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/tools/spec_plan.rs#L863-L873
+  // https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/tools/spec_plan.rs#L1407-L1410
+  tool_mode: 'code_mode_only',
+  supports_search_tool: false,
+  // `synthesizedBaseInstructions` already embeds `# Using skills` and
+  // `# Plugins and Apps` from the flagship template; disable the client-side
+  // usage injections (notably `include_apps_usage_instructions`, which defaults
+  // to true in Codex) so they are not duplicated.
+  // https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/protocol/src/openai_models.rs#L450-L455
+  include_skills_usage_instructions: false,
+  include_plugin_usage_instructions: false,
+  include_apps_usage_instructions: false,
   support_verbosity: false,
   default_verbosity: null,
   supported_in_api: true,
@@ -33,7 +56,7 @@ const BASELINE = {
   // https://github.com/openai/codex/blob/15fd656ddb55bd82a208fb9f00681880523f5260/codex-rs/core/src/client.rs#L873-L887
   supports_reasoning_summary_parameter: false,
   supports_reasoning_summaries: false,
-  apply_patch_tool_type: null,
+  apply_patch_tool_type: 'freeform',
   default_reasoning_summary: 'none',
   model_messages: { instructions_template: '' },
   experimental_supported_tools: [],

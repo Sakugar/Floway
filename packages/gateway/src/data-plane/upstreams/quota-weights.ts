@@ -1,4 +1,5 @@
-import type { ModelCandidate, QuotaWindow } from '@floway-dev/upstream';
+import type { GatewayModelCandidate } from './resolution.ts';
+import type { QuotaWindow } from '@floway-dev/upstream';
 
 const HOUR_MS = 3_600_000;
 const MIN_HORIZON_MS = 15 * 60_000;
@@ -23,10 +24,10 @@ export const sustainableRate = (
 };
 
 export const quotaWeightFactors = (
-  candidates: readonly ModelCandidate[],
+  candidates: readonly Pick<GatewayModelCandidate, 'quotaWindows'>[],
   now: number,
 ): number[] => {
-  const rates = candidates.map(candidate => sustainableRate(candidate.upstream.quotaWindows, now));
+  const rates = candidates.map(candidate => sustainableRate(candidate.quotaWindows, now));
   const known = rates.filter((rate): rate is number => rate !== undefined);
   if (known.length === 0) return candidates.map(() => 1);
   const mean = known.reduce((sum, rate) => sum + rate, 0) / known.length;

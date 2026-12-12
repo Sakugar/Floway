@@ -48,7 +48,8 @@ interface ExportPayload {
 }
 
 // Version 28 adds cluster membership columns (`cluster_id`, `cluster_weight`),
-// `kind: 'cluster'` upstreams, and drops per-key `randomizeUpstreams`.
+// `kind: 'cluster'` upstreams, drops per-key `randomizeUpstreams`, and removes
+// legacy usage `modelKey`.
 const EXPORT_VERSION = 28;
 
 const validateApiKeyIdentities = (records: readonly ApiKey[], existing: readonly ApiKey[], mode: 'merge' | 'replace'): string | null => {

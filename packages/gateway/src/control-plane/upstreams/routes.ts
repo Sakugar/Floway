@@ -19,10 +19,9 @@ import type { createUpstreamBody, moveIntoClusterBody, reorderClusterMembersBody
 import { isRecord } from '../shared/field-validators.ts';
 import { type ManualModelsUpstreamKind, validateManualModels } from '../shared/manual-models.ts';
 import { appendUpstream, saveUpstream } from '../shared/save-upstreams.ts';
+import { normalizeModelPrefix, type ModelPrefixConfig } from '@floway-dev/protocols/common';
 import {
-  normalizeModelPrefix,
   ALL_UPSTREAM_KINDS,
-  type ModelPrefixConfig,
   type ProxyFallbackEntry,
   type UpstreamModelConfig,
   type UpstreamKind,
@@ -108,13 +107,21 @@ const serializeForAccess = async (
   memberIds,
 );
 
-const modelUseForUpstreams = async (
+interface UpstreamModelUseProjection {
+  readonly allowed: boolean;
+  // Set only when per-model `Model.Use` rules narrow an enabled upstream's
+  // underlying active model set; `null` means the upstream's unnarrowed count
+  // applies.
+  readonly allowedModelCount: number | null;
+}
+
+const inspectModelUse = async (
   c: AuthedContext,
   subject: ReturnType<typeof userFromContext>,
-  items: readonly Pick<StoredUpstreamMeta, 'id' | 'clusterId'>[],
-): Promise<boolean[] | null> => {
+  items: readonly Pick<StoredUpstreamMeta, 'id' | 'enabled' | 'clusterId'>[],
+): Promise<Map<string, UpstreamModelUseProjection> | null> => {
   if (subject.isAdmin) return null;
-  if (items.length === 0) return [];
+  if (items.length === 0) return new Map();
 
   const resolver = await loadSubjectAccessResolver(subject);
   const evaluation = { targetGroups: new Set<number>(), subjectUserId: subject.id };
@@ -125,33 +132,59 @@ const modelUseForUpstreams = async (
     requirement,
     evaluation,
   ));
-  if (grants.every(Boolean)) return grants;
 
   const plan = resolver.planModelUse(evaluation);
   const effectiveScope = effectiveUpstreamIdsFromContext(c);
   const scopeSet = effectiveScope === null ? null : new Set(effectiveScope);
-  const pendingIds = [...new Set(effectiveIds.filter((effectiveId, index) =>
-    !grants[index]
-    && plan.upstreamsWithModelGrants.has(effectiveId)
-    && (scopeSet === null || scopeSet.has(effectiveId))))];
-  if (pendingIds.length === 0) return grants;
+  const perModelEffectiveIds = [...new Set(items
+    .flatMap((item, index) => {
+      const effectiveId = effectiveIds[index]!;
+      return item.enabled
+        && plan.upstreamsWithModelRules.has(effectiveId)
+        && (grants[index] || (plan.upstreamsWithModelGrants.has(effectiveId) && (scopeSet === null || scopeSet.has(effectiveId))))
+        ? [effectiveId]
+        : [];
+    }))];
 
-  const addressable = await getRepo().upstreamModels.listAddressableIdsForUpstreams(pendingIds);
-  if (addressable.length === 0) return grants;
-
-  const covered = new Set<string>();
-  for (const entry of addressable) {
-    if (covered.has(entry.upstreamId)) continue;
-    if (resolver.satisfies(
-      { kind: 'upstreamModel', upstreamId: entry.upstreamId, model: { kind: 'exact', value: entry.addressableId } },
-      requirement,
-      evaluation,
-    )) {
-      covered.add(entry.upstreamId);
-      if (covered.size === pendingIds.length) break;
+  const allowedModelsByUpstream = new Map<string, Set<string>>();
+  if (perModelEffectiveIds.length > 0) {
+    const addressable = await getRepo().upstreamModels.listAddressableIdsForUpstreams(perModelEffectiveIds);
+    for (const entry of addressable) {
+      let allowedModels = allowedModelsByUpstream.get(entry.upstreamId);
+      if (allowedModels === undefined) {
+        allowedModels = new Set();
+        allowedModelsByUpstream.set(entry.upstreamId, allowedModels);
+      }
+      if (allowedModels.has(entry.modelId)) continue;
+      if (resolver.satisfies(
+        { kind: 'upstreamModel', upstreamId: entry.upstreamId, model: { kind: 'exact', value: entry.addressableId } },
+        requirement,
+        evaluation,
+      )) {
+        allowedModels.add(entry.modelId);
+      }
     }
   }
-  return effectiveIds.map((effectiveId, index) => grants[index]! || covered.has(effectiveId));
+
+  const perModelIdSet = new Set(perModelEffectiveIds);
+  const projections = new Map<string, UpstreamModelUseProjection>();
+  for (const [index, item] of items.entries()) {
+    const effectiveId = effectiveIds[index]!;
+    const upstreamGrant = grants[index]!;
+    if (perModelIdSet.has(effectiveId)) {
+      const allowedCount = allowedModelsByUpstream.get(effectiveId)?.size ?? 0;
+      projections.set(item.id, {
+        allowed: upstreamGrant || allowedCount > 0,
+        allowedModelCount: allowedCount,
+      });
+    } else {
+      projections.set(item.id, {
+        allowed: upstreamGrant,
+        allowedModelCount: null,
+      });
+    }
+  }
+  return projections;
 };
 
 type ValidationResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -233,10 +266,9 @@ export const listUpstreams = async (c: AuthedContext) => {
   const [items, knownProxyIds, counts] = await Promise.all([
     repo.upstreams.list(),
     loadKnownProxyIds(),
-    repo.upstreamModels.countListedByUpstream(),
+    repo.upstreamModels.countActiveByUpstream(),
   ]);
   const accesses = await resolveUpstreamAccesses(subject, items.map(item => item.id));
-  const modelUse = await modelUseForUpstreams(c, subject, items);
   const visibleManualUpstreamIds = items
     .filter(item => {
       const access = accesses.get(item.id)!;
@@ -266,14 +298,14 @@ export const listUpstreams = async (c: AuthedContext) => {
     if (!full) reorderGroup = null;
     reorderGroups.set(item.id, reorderGroup);
   }
-  return c.json(await Promise.all(items.flatMap((record, index) => {
+  return c.json(await Promise.all(items.flatMap(record => {
     const access = accesses.get(record.id)!;
     if (!access.audit && access.edit === 'off') return [];
     const manualModels = manualModelsByUpstream.get(record.id) ?? [];
     const modelCount = counts.get(record.id) ?? null;
     const memberIds = record.kind === 'cluster' ? (membersByClusterId.get(record.id) ?? []) : undefined;
     return [serializeForResponse(record, manualModels, modelCount, knownProxyIds, upstreamRecordToJson, true, memberIds)
-      .then(serialized => ({ ...serialized, editLevel: access.edit, audit: access.audit, modelUse: modelUse === null || modelUse[index]!, reorderGroup: reorderGroups.get(record.id)! }))];
+      .then(serialized => ({ ...serialized, editLevel: access.edit, audit: access.audit, reorderGroup: reorderGroups.get(record.id)! }))];
   })));
 };
 
@@ -321,6 +353,7 @@ export const listUpstreamOptions = async (c: CtxWithQuery<typeof upstreamOptions
   let visibleIds = view === 'audit'
     ? new Set(items.map(item => item.id))
     : new Set(items.filter(item => item.clusterId === null).map(item => item.id));
+  let modelUseProjection: Map<string, UpstreamModelUseProjection> | null = null;
   if (!subject.isAdmin && view === 'audit') {
     const allowed = await checkMany(subject, items.map(item => ({
       target: { kind: 'upstream' as const, upstreamId: item.clusterId ?? item.id },
@@ -329,23 +362,27 @@ export const listUpstreamOptions = async (c: CtxWithQuery<typeof upstreamOptions
     visibleIds = new Set(items.filter((_item, index) => allowed[index]).map(item => item.id));
   } else if (!subject.isAdmin && view === 'key') {
     const topLevel = items.filter(item => item.clusterId === null);
-    const modelUse = await modelUseForUpstreams(c, subject, topLevel);
-    if (modelUse === null) throw new Error('Non-admin Model.Use resolution returned an admin projection');
-    visibleIds = new Set(topLevel.filter((_item, index) => modelUse[index]).map(item => item.id));
+    modelUseProjection = await inspectModelUse(c, subject, topLevel);
+    if (modelUseProjection === null) throw new Error('Non-admin Model.Use resolution returned an admin projection');
+    visibleIds = new Set(topLevel.filter(item => modelUseProjection!.get(item.id)!.allowed).map(item => item.id));
   }
   const visible = items
     .filter(item => visibleIds.has(item.id))
     .slice()
     .sort((a, b) => a.sortOrder - b.sortOrder);
-  const counts = await repo.upstreamModels.countListedByUpstream(visible.map(item => item.id));
-  return c.json(visible.map(upstream => ({
-    id: upstream.id,
-    name: upstream.name,
-    kind: upstream.kind,
-    enabled: upstream.enabled,
-    hue: upstream.hue,
-    cachedModelCount: counts.get(upstream.id) ?? null,
-  })));
+  const counts = await repo.upstreamModels.countActiveByUpstream(visible.map(item => item.id));
+  return c.json(visible.map(upstream => {
+    const activeCount = counts.get(upstream.id) ?? null;
+    const filteredCount = modelUseProjection?.get(upstream.id)?.allowedModelCount ?? null;
+    return {
+      id: upstream.id,
+      name: upstream.name,
+      kind: upstream.kind,
+      enabled: upstream.enabled,
+      hue: upstream.hue,
+      modelCount: activeCount === null ? null : (filteredCount ?? activeCount),
+    };
+  }));
 };
 
 export const getUpstreamBlueprint = (c: Context) => {
@@ -368,12 +405,12 @@ export const getUpstream = async (c: AuthedContext<'/:id'>) => {
   const [record, knownProxyIds, counts] = await Promise.all([
     repo.upstreams.getById(id),
     loadKnownProxyIds(),
-    repo.upstreamModels.countListedByUpstream([id]),
+    repo.upstreamModels.countActiveByUpstream([id]),
   ]);
   if (!record) return c.json({ error: 'upstream not found' }, 404);
   const [manualModels, modelUse] = await Promise.all([
     supportsManualModels(record.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
-    modelUseForUpstreams(c, subject, [record]).then(values => values?.[0] ?? true),
+    inspectModelUse(c, subject, [record]).then(projection => projection === null || projection.get(record.id)!.allowed),
   ]);
   const cachedModels = modelUse && record.kind !== 'cluster' ? await loadCachedModelsForDashboard(record) : null;
   return c.json({
@@ -503,7 +540,7 @@ export const createUpstream = async (c: CtxWithJson<typeof createUpstreamBody>) 
       scheduler: backgroundSchedulerFromContext(c),
     },
   });
-  const counts = await getRepo().upstreamModels.countListedByUpstream([saved.id]);
+  const counts = await getRepo().upstreamModels.countActiveByUpstream([saved.id]);
   return c.json(await serializeForResponse(saved, manualModels ?? [], counts.get(saved.id) ?? null, knownProxyIds), 201);
 };
 
@@ -650,7 +687,7 @@ export const updateUpstream = async (c: CtxWithJson<typeof updateUpstreamBody, '
   });
   const [access, counts] = await Promise.all([
     resolveUpstreamAccesses(subject, [id]).then(map => map.get(id)!),
-    repo.upstreamModels.countListedByUpstream([id]),
+    repo.upstreamModels.countActiveByUpstream([id]),
   ]);
   return c.json({
     ...await serializeForAccess(saved, nextManualModels ?? existingManualModels, counts.get(id) ?? null, knownProxyIds, access),
@@ -722,7 +759,7 @@ export const moveIntoCluster = async (c: CtxWithJson<typeof moveIntoClusterBody,
   const [knownProxyIds, manualModels, counts] = await Promise.all([
     loadKnownProxyIds(),
     supportsManualModels(updated.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
-    repo.upstreamModels.countListedByUpstream([id]),
+    repo.upstreamModels.countActiveByUpstream([id]),
   ]);
   return c.json(await serializeForResponse(updated, manualModels, counts.get(id) ?? null, knownProxyIds));
 };
@@ -748,7 +785,7 @@ export const moveOutOfCluster = async (c: AuthedContext<'/:id/cluster'>) => {
   const [knownProxyIds, manualModels, counts] = await Promise.all([
     loadKnownProxyIds(),
     supportsManualModels(updated.kind) ? repo.upstreamModels.listManualModels(id) : Promise.resolve([]),
-    repo.upstreamModels.countListedByUpstream([id]),
+    repo.upstreamModels.countActiveByUpstream([id]),
   ]);
   return c.json(await serializeForResponse(updated, manualModels, counts.get(id) ?? null, knownProxyIds));
 };

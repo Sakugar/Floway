@@ -72,7 +72,6 @@ const memberRecord = (
       ...base,
       audit: true,
       editLevel: 'full',
-      modelUse: true,
       reorderGroup: 'default',
     } as ListedUpstreamRecord;
   }
@@ -100,7 +99,6 @@ const memberRecord = (
     ...base,
     audit: true,
     editLevel: 'full',
-    modelUse: true,
     reorderGroup: 'default',
   } as ListedUpstreamRecord;
 };
@@ -134,7 +132,6 @@ const standaloneRecord = (id: string, name: string): ListedUpstreamRecord => ({
   }),
   audit: true,
   editLevel: 'full',
-  modelUse: true,
   reorderGroup: 'default',
 } as ListedUpstreamRecord);
 

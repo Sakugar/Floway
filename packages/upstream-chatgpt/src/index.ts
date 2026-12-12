@@ -1,11 +1,27 @@
+import { assertChatGPTUpstreamRecord } from './config.ts';
 import { CHATGPT_DEFAULT_FLAGS } from './defaults.ts';
-import { createChatGPTUpstream } from './upstream.ts';
-import type { UpstreamModule } from '@floway-dev/upstream';
+import { getChatGPTModels } from './models.ts';
+import { chatgptPipelines } from './pipelines/index.ts';
+import { chatgptQuotaWindows } from './quota-restriction.ts';
+import { findChatGPTAccountIndex, readChatGPTUpstreamState } from './state.ts';
+import { runChatGPTScheduledTask } from './usage-probe.ts';
+import { upstreamRegistry, type UpstreamRegistration } from '@floway-dev/upstream';
 
-export const chatgptUpstreamModule: UpstreamModule = {
-  create: createChatGPTUpstream,
+export const chatgptUpstreamRegistration: UpstreamRegistration = {
+  kind: 'chatgpt',
   defaultFlags: CHATGPT_DEFAULT_FLAGS,
+  pipelines: chatgptPipelines,
+  getModels: getChatGPTModels,
+  runScheduledTask: runChatGPTScheduledTask,
+  quotaWindows: record => {
+    assertChatGPTUpstreamRecord(record);
+    const state = readChatGPTUpstreamState(record.state);
+    const idx = findChatGPTAccountIndex(state, record.config.accounts[0].chatgptAccountId);
+    return idx < 0 ? [] : chatgptQuotaWindows(state.accounts[idx]!);
+  },
 };
+
+upstreamRegistry.register(chatgptUpstreamRegistration);
 
 export * from './access-token.ts';
 export * from './auth/credential.ts';
@@ -17,5 +33,5 @@ export * from './state.ts';
 export * from './quota.ts';
 export { chatgptQuotaExhaustedUntil, chatgptQuotaWindows } from './quota-restriction.ts';
 export * from './rate-limit-resets.ts';
-export { pricingForChatGPTModelKey } from './pricing.ts';
+export { pricingForChatGPTPublicModelId } from './pricing.ts';
 export { chatgptCodexModelMetadata, type ChatGPTCodexModelMetadata } from './models.ts';

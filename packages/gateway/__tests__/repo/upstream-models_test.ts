@@ -213,8 +213,8 @@ describe.each(factories)('%s upstream models repository', (_name, createRepo) =>
 
     expect(await repo.upstreamModels.resolve({ modelIds: ['blocked', 'p/blocked'], upstreamIds: null })).toEqual([]);
 
-    const counts = await repo.upstreamModels.countListedByUpstream(['up_dual_kind']);
-    expect(counts.get('up_dual_kind')).toBe(2);
+    const counts = await repo.upstreamModels.countActiveByUpstream(['up_dual_kind']);
+    expect(counts.get('up_dual_kind')).toBe(1);
 
     const stored = (await repo.upstreams.getById('up_dual_kind'))!;
     await repo.upstreams.replace({
@@ -223,7 +223,7 @@ describe.each(factories)('%s upstream models repository', (_name, createRepo) =>
     });
     expect(await repo.upstreamModels.resolve({ modelIds: ['shared-id'], upstreamIds: null })).toEqual([]);
     expect((await repo.upstreamModels.resolve({ modelIds: ['blocked'], upstreamIds: null })).map(h => h.model.id)).toEqual(['blocked']);
-    expect((await repo.upstreamModels.countListedByUpstream(['up_dual_kind'])).get('up_dual_kind')).toBe(2);
+    expect((await repo.upstreamModels.countActiveByUpstream(['up_dual_kind'])).get('up_dual_kind')).toBe(1);
 
     expect((await repo.upstreamModels.getByKey('up_dual_kind', 'shared-id', 'chat'))?.kind).toBe('chat');
     expect((await repo.upstreamModels.getByKey('up_dual_kind', 'shared-id', 'embedding'))?.kind).toBe('embedding');
@@ -233,6 +233,56 @@ describe.each(factories)('%s upstream models repository', (_name, createRepo) =>
       { id: 'up_dual_kind', kind: 'custom', name: 'up_dual_kind', enabled: true, sortOrder: 1, hue: 210, clusterId: null, clusterWeight: null },
     ]);
     expect(await repo.upstreams.getMetaByIds(['up_dual_kind', 'missing'])).toHaveLength(1);
+  });
+
+  test('countActiveByUpstream ignores prefix listing forms and counts materialized manual models before first fetch', async () => {
+    const repo = await createRepo();
+    await saveUpstreamForTest(repo.upstreams, baseUpstream({
+      id: 'up_unlisted_prefix',
+      kind: 'custom',
+      sortOrder: 0,
+      modelPrefix: { prefix: 'runa/', addressable: ['unprefixed', 'prefixed'], listed: [] },
+    }));
+    const unlisted = (await repo.upstreams.getById('up_unlisted_prefix'))!;
+    await repo.upstreams.publishModelsRefresh({
+      id: 'up_unlisted_prefix',
+      version: unlisted.version,
+      revision: MODEL_CATALOG_REVISION,
+      fetchedAt: 1000,
+      models: [
+        { source: 'manual', model: stubUpstreamModel({ id: 'm1' }) },
+        { source: 'manual', model: stubUpstreamModel({ id: 'm2' }) },
+      ],
+    });
+
+    await saveUpstreamForTest(repo.upstreams, baseUpstream({
+      id: 'up_cold_empty',
+      kind: 'custom',
+      sortOrder: 1,
+    }));
+
+    await repo.upstreams.insert({
+      upstream: baseUpstream({
+        id: 'up_cold_manual',
+        kind: 'custom',
+        sortOrder: 2,
+      }),
+      modelsWrite: {
+        models: [
+          { source: 'manual', model: stubUpstreamModel({ id: 'manual-only' }) },
+        ],
+        cacheAction: { kind: 'preserve' },
+      },
+    });
+
+    const counts = await repo.upstreamModels.countActiveByUpstream([
+      'up_unlisted_prefix',
+      'up_cold_empty',
+      'up_cold_manual',
+    ]);
+    expect(counts.get('up_unlisted_prefix')).toBe(2);
+    expect(counts.get('up_cold_empty')).toBeNull();
+    expect(counts.get('up_cold_manual')).toBe(1);
   });
 
   test('listDueModelsRefresh skips fresh local-only upstreams even past the 10-minute interval', async () => {
@@ -289,7 +339,7 @@ test('SQLite publishModelsRefresh writes zero upstream_models changes when uncha
   await saveUpstreamForTest(repo.upstreams, baseUpstream({ id: 'up_diff', kind: 'custom' }));
   const initial = (await repo.upstreams.getById('up_diff'))!;
 
-  const m1 = stubUpstreamModel({ id: 'm1', display_name: 'Model 1', enabledFlags: new Set(['vendor-qwen', 'vendor-deepseek'] as const) });
+  const m1 = stubUpstreamModel({ id: 'm1', display_name: 'Model 1', enabledFlags: ['vendor-qwen', 'vendor-deepseek'] });
   const m2 = stubUpstreamModel({ id: 'm2', display_name: 'Model 2', limits: { max_output_tokens: 4096, max_context_window_tokens: 64000 } });
   const m3 = stubUpstreamModel({ id: 'm3', display_name: 'Model 3' });
   const m4 = stubUpstreamModel({ id: 'm4', display_name: 'Model 4' });
@@ -305,7 +355,7 @@ test('SQLite publishModelsRefresh writes zero upstream_models changes when uncha
   expect(v1).not.toBeNull();
   expect(batchChanges).toEqual([[1, 0, 4]]);
 
-  const m1Reordered = stubUpstreamModel({ id: 'm1', display_name: 'Model 1', enabledFlags: new Set(['vendor-deepseek', 'vendor-qwen'] as const) });
+  const m1Reordered = stubUpstreamModel({ id: 'm1', display_name: 'Model 1', enabledFlags: ['vendor-deepseek', 'vendor-qwen'] });
   const m2Reordered = stubUpstreamModel({ id: 'm2', display_name: 'Model 2', limits: { max_context_window_tokens: 64000, max_output_tokens: 4096 } });
   batchChanges.length = 0;
   const v2 = await repo.upstreams.publishModelsRefresh({
